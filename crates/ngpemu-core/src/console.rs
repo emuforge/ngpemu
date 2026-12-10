@@ -425,6 +425,7 @@ impl NeoGeoPocket {
         }
 
         self.hw.periph.rtc.tick_frame();
+        self.hw.cart.flush_save_cache();
         self.frames += 1;
     }
 
@@ -487,10 +488,17 @@ impl NeoGeoPocket {
         self.hw.cart.save_data()
     }
 
+    /// Immutable view of the current `NGPF` battery save overlay (empty if none).
+    #[inline]
+    pub fn save_data_ref(&self) -> &[u8] {
+        self.hw.cart.save_data_ref()
+    }
+
     /// Restore a previously saved `NGPF` battery save overlay.
     #[inline]
     pub fn load_save(&mut self, saved: &[u8]) {
         self.hw.cart.load_save(saved);
+        self.hw.cart.flush_save_cache();
     }
 
     /// Serialize complete console state into a versioned `forge-state` blob.

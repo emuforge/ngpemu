@@ -1,0 +1,386 @@
+//! Developer CLI for `ngpemu`: runs Neo Geo Pocket and Neo Geo Pocket Color
+//! ROMs headless, checks determinism (`verify`) and savestate reloads
+//! (`reload`), times the core (`run` / `core`), inspects hardware state
+//! (`diag`), and dumps PPM screenshots (`shot`) or WAV audio (`wav`).
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use forge_app::files;
+use ngpemu_core::{Input, NeoGeoPocket, SCREEN_HEIGHT, SCREEN_WIDTH, button as ngp_btn};
+
+const EXTENSIONS: &[&str] = &["ngp", "ngc", "npc"];
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+fn write_ppm(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+    let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
+    out.extend_from_slice(rgb);
+    fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn write_wav(path: &Path, sample_rate: u32, samples: &[i16]) -> Result<(), String> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * 4;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn unique_colors(fb: &[u16]) -> usize {
+    let mut cols: Vec<u16> = fb.to_vec();
+    cols.sort_unstable();
+    cols.dedup();
+    cols.len()
+}
+
+fn script_input(frame: usize) -> Input {
+    match frame {
+        90..=92 | 210..=212 => Input { bits: ngp_btn::OPTION },
+        150..=152 | 270..=272 => Input { bits: ngp_btn::A },
+        _ => Input::NONE,
+    }
+}
+
+fn hash_fb(fb: &[u16]) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for &px in fb {
+        h ^= u64::from(px as u8);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        h ^= u64::from((px >> 8) as u8);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+fn load_console(data: &[u8], firmware_path: Option<&Path>) -> Result<NeoGeoPocket, String> {
+    #[cfg_attr(not(feature = "firmware"), allow(unused_mut))]
+    let mut ngp = NeoGeoPocket::load(data).map_err(|e| e.to_string())?;
+    if let Some(fw_path) = firmware_path {
+        #[cfg(feature = "firmware")]
+        {
+            let bytes = fs::read(fw_path)
+                .map_err(|e| format!("read firmware {}: {e}", fw_path.display()))?;
+            if !ngp.load_external_bios(&bytes) {
+                return Err(format!("invalid 64 KiB BIOS image {}", fw_path.display()));
+            }
+        }
+        #[cfg(not(feature = "firmware"))]
+        {
+            let _ = fw_path;
+            return Err("rebuild ngpemu-dev with --features firmware to use --firmware".into());
+        }
+    }
+    Ok(ngp)
+}
+
+fn main() -> ExitCode {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let mut firmware_path: Option<String> = None;
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < raw_args.len() {
+        if raw_args[i] == "--firmware" && i + 1 < raw_args.len() {
+            firmware_path = Some(raw_args[i + 1].clone());
+            i += 2;
+        } else {
+            args.push(raw_args[i].clone());
+            i += 1;
+        }
+    }
+
+    if args.len() < 2 {
+        eprintln!(
+            "usage: ngpemu-dev [--firmware PATH] <run|core|verify|reload|shot|diag|wav> <rom> [frames] [out]"
+        );
+        return ExitCode::from(2);
+    }
+
+    let cmd = args[0].as_str();
+    let rom_path = Path::new(&args[1]);
+    let frames: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(180);
+    let fw_ref = firmware_path.as_deref().map(Path::new);
+
+    let data = match files::read_game(rom_path, EXTENSIONS) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error reading {}: {e}", rom_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match cmd {
+        "run" => {
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let t0 = Instant::now();
+            let mut pic_hash = 0u64;
+            let mut snd_hash = 0u64;
+            let mut peak = 0i32;
+            for f in 0..frames {
+                ngp.run_frame(script_input(f));
+                pic_hash ^= hash_fb(&ngp.hw.kge.framebuffer).rotate_left((f % 63) as u32);
+                let audio_bytes: Vec<u8> =
+                    ngp.audio().iter().flat_map(|s| s.to_le_bytes()).collect();
+                snd_hash ^= fnv1a(&audio_bytes).rotate_left((f % 63) as u32);
+                for &s in ngp.audio() {
+                    peak = peak.max(i32::from(s).abs());
+                }
+            }
+            let us = t0.elapsed().as_secs_f64() * 1e6 / frames.max(1) as f64;
+            let colors = unique_colors(&ngp.hw.kge.framebuffer);
+            let ram_hash = fnv1a(&ngp.hw.ram);
+            println!(
+                "ok color={} pc={:06X} sr={:04X} frames={} colors={} k2ge_color={} z80={} peak={} us={:.1} pic={:016x} snd={:016x} ram={:016x}",
+                ngp.header().is_color,
+                ngp.cpu.pc,
+                ngp.cpu.sr,
+                frames,
+                colors,
+                ngp.hw.kge.is_color_mode(),
+                ngp.hw.audio.z80_active,
+                peak,
+                us,
+                pic_hash,
+                snd_hash,
+                ram_hash,
+            );
+            ExitCode::SUCCESS
+        }
+        "core" => {
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let t0 = Instant::now();
+            for f in 0..frames {
+                ngp.run_frame(script_input(f));
+            }
+            let us = t0.elapsed().as_secs_f64() * 1e6 / frames.max(1) as f64;
+            println!(
+                "core frames={} us={:.1} fps={:.1} pic={:016x}",
+                frames,
+                us,
+                1e6 / us.max(0.001),
+                hash_fb(&ngp.hw.kge.framebuffer),
+            );
+            ExitCode::SUCCESS
+        }
+        "verify" => {
+            let mut a = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut b = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for f in 0..frames {
+                let inp = script_input(f);
+                a.run_frame(inp);
+                b.run_frame(inp);
+                if a.hw.kge.framebuffer != b.hw.kge.framebuffer || a.audio() != b.audio() {
+                    eprintln!("verify FAILED at frame {f}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            println!(
+                "verify ok frames={} pic={:016x} ram={:016x}",
+                frames,
+                hash_fb(&a.hw.kge.framebuffer),
+                fnv1a(&a.hw.ram),
+            );
+            ExitCode::SUCCESS
+        }
+        "reload" => {
+            let mut a = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let half = frames / 2;
+            for f in 0..half {
+                a.run_frame(script_input(f));
+            }
+            let saved = a.save_state();
+            let mut b = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = b.load_state(&saved) {
+                eprintln!("reload FAILED: {e}");
+                return ExitCode::FAILURE;
+            }
+            for f in half..frames {
+                let inp = script_input(f);
+                a.run_frame(inp);
+                b.run_frame(inp);
+                if a.hw.kge.framebuffer != b.hw.kge.framebuffer
+                    || a.audio() != b.audio()
+                    || a.hw.ram != b.hw.ram
+                {
+                    eprintln!("reload mismatch at frame {f}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            println!("reload ok frames={} state_bytes={}", frames, saved.len());
+            ExitCode::SUCCESS
+        }
+        "shot" => {
+            let out = Path::new(args.get(3).map(String::as_str).unwrap_or("shot.ppm"));
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for f in 0..frames {
+                ngp.run_frame(script_input(f));
+            }
+            let rgb = ngp.picture_rgb();
+            if let Err(e) = write_ppm(out, SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32, &rgb) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "wrote {} ({}x{}, {} unique colors)",
+                out.display(),
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT,
+                unique_colors(&ngp.hw.kge.framebuffer),
+            );
+            ExitCode::SUCCESS
+        }
+        "wav" => {
+            let out = Path::new(args.get(3).map(String::as_str).unwrap_or("out.wav"));
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut all = Vec::new();
+            for f in 0..frames {
+                ngp.run_frame(script_input(f));
+                all.extend_from_slice(ngp.audio());
+            }
+            if let Err(e) = write_wav(out, ngp.sound_rate() as u32, &all) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+            println!("wrote {} ({} stereo frames)", out.display(), all.len() / 2);
+            ExitCode::SUCCESS
+        }
+        "diag" => {
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            for f in 0..frames {
+                ngp.run_frame(script_input(f));
+            }
+            println!(
+                "title={:?} id={:04X} color={}",
+                ngp.header().title,
+                ngp.header().software_id,
+                ngp.header().is_color
+            );
+            println!(
+                "pc={:06X} sr={:04X} xsp={:06X} halted={} cycles={}",
+                ngp.cpu.pc,
+                ngp.cpu.sr,
+                ngp.cpu.xsp(),
+                ngp.cpu.halted,
+                ngp.cpu.cycles
+            );
+            println!(
+                "kge: ctrl={:02X} win=({},{},{},{}) 2d={:02X} prio={:02X} s1=({},{}) s2=({},{}) bgc={:02X} mode={:02X} colors={}",
+                ngp.hw.kge.vram[0x0000],
+                ngp.hw.kge.vram[0x0002],
+                ngp.hw.kge.vram[0x0003],
+                ngp.hw.kge.vram[0x0004],
+                ngp.hw.kge.vram[0x0005],
+                ngp.hw.kge.vram[0x0012],
+                ngp.hw.kge.vram[0x0030],
+                ngp.hw.kge.vram[0x0032],
+                ngp.hw.kge.vram[0x0033],
+                ngp.hw.kge.vram[0x0034],
+                ngp.hw.kge.vram[0x0035],
+                ngp.hw.kge.vram[0x0118],
+                ngp.hw.kge.vram[0x07E2],
+                unique_colors(&ngp.hw.kge.framebuffer),
+            );
+            println!(
+                "inte={:02X?} trun={:02X} gear={} z80_active={} dac_active={} bios_calls={:?}",
+                ngp.hw.periph.inte,
+                ngp.hw.periph.trun,
+                ngp.hw.periph.clock_gear,
+                ngp.hw.audio.z80_active,
+                ngp.hw.audio.dac_active,
+                ngp.hw.bios.call_counts,
+            );
+            let vblank_vec = u32::from_le_bytes([
+                ngp.hw.ram[0x2FCC],
+                ngp.hw.ram[0x2FCD],
+                ngp.hw.ram[0x2FCE],
+                ngp.hw.ram[0x2FCF],
+            ]);
+            println!("user_vblank_vec={vblank_vec:06X}");
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("unknown command: {cmd}");
+            ExitCode::from(2)
+        }
+    }
+}

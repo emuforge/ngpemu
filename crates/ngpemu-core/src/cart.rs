@@ -475,12 +475,25 @@ impl Cartridge {
         self.save_dirty = true;
     }
 
-    /// Serialize modified Flash pages into the compact `NGPF` overlay format.
-    /// Returns an empty slice if no Flash bytes differ from the ROM image.
-    pub fn save_data(&mut self) -> &[u8] {
+    /// Immutable view of the current `NGPF` save overlay (kept up to date after
+    /// each frame and Flash write).
+    #[inline]
+    pub fn save_data_ref(&self) -> &[u8] {
+        &self.save_cache
+    }
+
+    /// Refresh the cached `NGPF` save overlay if Flash memory was modified.
+    #[inline]
+    pub fn flush_save_cache(&mut self) {
         if self.save_dirty {
             self.rebuild_save_cache();
         }
+    }
+
+    /// Serialize modified Flash pages into the compact `NGPF` overlay format.
+    /// Returns an empty slice if no Flash bytes differ from the ROM image.
+    pub fn save_data(&mut self) -> &[u8] {
+        self.flush_save_cache();
         &self.save_cache
     }
 

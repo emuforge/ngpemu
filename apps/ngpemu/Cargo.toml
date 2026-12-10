@@ -1,0 +1,21 @@
+[package]
+name = "ngpemu"
+description = "ngpemu's standalone mode: what forge needs to know of the SNK Neo Geo Pocket / Color."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["activity"]
+activity = []
+
+[dependencies]
+forge-app.workspace = true
+ngpemu-core = { path = "../../crates/ngpemu-core" }

@@ -1,0 +1,22 @@
+[package]
+name = "ngpemu-dev"
+description = "Runs ngpemu's core without a window, for developers: verify, core, reload, run, shot, diag, wav."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Optional developer-only switch to run an external BIOS dump for boundary
+# comparison (never enabled in published or measured builds).
+firmware = []
+
+[dependencies]
+forge-app.workspace = true
+ngpemu-core = { path = "../../crates/ngpemu-core" }
