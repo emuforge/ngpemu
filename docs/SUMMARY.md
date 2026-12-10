@@ -14,3 +14,4 @@
 # Hardware and formats
 
 - [The hardware](hw/README.md)
+  - [Toshiba TLCS-900/H CPU](hw/cpu.md)
