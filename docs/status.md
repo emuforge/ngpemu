@@ -12,7 +12,7 @@ on `ngpemu` belongs in its compatibility database on `emuforge.org`, and never h
 | Timers, microDMA, interrupts & RTC | done | TMP95C061F timers `T0`–`T3` with `TI0` HBlank clock, `TO3` -> Z80 `/INT`, 4 microDMA channels, interrupt priority controller, deterministic BCD RTC. |
 | Display (K1GE / K2GE) | done | 160×152 scanline renderer, 2 scroll planes, 64 sprites with H/V chaining, display window, 12-bit K2GE color + 4 selectable K1GE monochrome palettes. |
 | Audio (Z80 + T6W28 + DACs) | done | `forge-z80` at 3.072 MHz, 4 KiB shared RAM, stereo T6W28 PSG, dual direct 8-bit PCM DACs, 48 kHz stereo mixer. |
-| Built-in BIOS replacement | done | Direct cartridge boot hand-off, Flash chip descriptors (`$6C58..$6C5B`), system variables (`$6F80..$6FFF`), original 8×8 ASCII font, interrupt trampolines, and `SWI 1` / `$FFFE00..$FFFE6B` system calls. |
+| Built-in BIOS replacement | done | Direct cartridge boot hand-off (including K2GE background color defaults), Flash chip descriptors (`$6C58..$6C5B`), system variables (`$6F80..$6FFF`), original 8×8 ASCII and Japanese kana font (`0x00..=0xFF`), interrupt trampolines, and `SWI 1` / `$FFFE00..$FFFE6B` system calls. |
 | Savestates | done | Versioned `forge-state` (`NGPSTATE` v1) covering full CPU, RAM, KGE, timers/DMA/RTC, Z80/T6W28 audio, and Flash state/overlay with corruption checks and `steady` verification. |
 | Serial / link port | planned | Stubbed cleanly as no link partner present (`VECT_COMGETDATA` returns `COM_BUF_EMPTY`); two-console and Dreamcast link deferred to a later milestone. |
 

@@ -13,16 +13,16 @@ What comes next, in order. [Status](docs/status.md) says where it is now, and
    (`apps/ngpemu-libretro`), WebAssembly core (`apps/ngpemu-wasm`), compatibility lab
    (`apps/ngpemu-lab` with 113 retail releases), developer CLI (`apps/ngpemu-dev` with optional
    `firmware` feature), Linux desktop packaging, CI, and nightly release workflow.
-3. **Retail library verification and optimization:** Swept the full retail NGP/NGPC library,
-   resolved CPU/audio/BIOS/Flash bring-up issues with regression tests, verified determinism and
-   savestate reload fidelity (`steady`), and completed the first core optimization pass
-   ([Performance](docs/performance.md)).
+3. **Retail library verification, optimization, and initial compatibility data:** Swept the full
+   retail NGP/NGPC library, resolved CPU/audio/BIOS/Flash bring-up issues with regression tests,
+   verified determinism and savestate reload fidelity (`steady`), completed three core optimization
+   passes ([Performance](docs/performance.md)), and published the initial compatibility sweep to
+   `ngpemu-compatibility`.
 
 ## Next
 
-- **Interactive playtesting (`/play`) and compatibility publication:** Playtest retail titles in
-  the standalone app to advance compatibility records past automated menu probing and publish
-  initial results to `ngpemu-compatibility`.
+- **Interactive playtesting (`/play`):** Playtest retail titles in the standalone app to advance
+  compatibility records past automated sweeps toward `playable`.
 - **Full `SingleStepTests/tlcs900h` harness:** Run the full public TLCS-900/H instruction test
   corpus against `crates/ngpemu-core/src/cpu.rs` to tighten edge-case flags and cycle counts.
 - **Serial link cable emulation (`SIO0`/`SIO1`):** Two-console multiplayer link and Dreamcast link
