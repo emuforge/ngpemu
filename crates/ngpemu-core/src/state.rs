@@ -137,6 +137,7 @@ impl Stateful for Peripherals {
         self.trun.state(io);
         self.treg.state(io);
         self.tcnt.state(io);
+        self.tff3.state(io);
         self.t01mod.state(io);
         self.t23mod.state(io);
         self.prescaler.state(io);
@@ -174,7 +175,13 @@ fn visit_console(ngp: &mut NeoGeoPocket, io: &mut StateIo) {
         }
         ngp.hw.audio.state(io);
     });
-    io.section(*b"TIMR", 1, |io, _| ngp.hw.periph.state(io));
+    io.section(*b"TIMR", 2, |io, ver| {
+        if ver < 2 {
+            io.fail("unsupported TIMR savestate version");
+            return;
+        }
+        ngp.hw.periph.state(io);
+    });
     io.section(*b"CART", 1, |io, _| {
         let mut s0 = ngp.hw.cart.cs0.state as u8;
         let mut s1 = ngp.hw.cart.cs1.state as u8;

@@ -323,6 +323,9 @@ pub struct Peripherals {
     pub treg: [u8; 4],
     /// Live 8-bit timer counters (`T0..T3`).
     pub tcnt: [u8; 4],
+    /// Timer 3 flip-flop output (`TO3` / `TFF3`), toggled on each Timer 3 overflow.
+    /// Its falling edge (`1 -> 0`, once every two overflows) drives Z80 `/INT`.
+    pub tff3: bool,
     /// Timer mode registers (`T01MOD` at `$0024`, `T23MOD` at `$0028`).
     pub t01mod: u8,
     /// Timer 2/3 mode register (`T23MOD` at `$0028`).
@@ -358,6 +361,7 @@ impl Peripherals {
             trun: 0,
             treg: [0; 4],
             tcnt: [0; 4],
+            tff3: false,
             t01mod: 0,
             t23mod: 0,
             prescaler: 0,
@@ -410,6 +414,9 @@ impl Peripherals {
                     if (val & (1 << i)) == 0 {
                         *cnt = 0;
                     }
+                }
+                if (val & 0x08) == 0 {
+                    self.tff3 = false;
                 }
                 self.trun = val;
             }
@@ -640,8 +647,13 @@ impl Peripherals {
             };
             for _ in 0..ticks {
                 if self.increment_timer(3) {
-                    t3_ovf = true;
                     self.request_irq(IrqSource::Timer3);
+                    // TO3 (TFF3) toggles on every Timer 3 overflow; one falling edge
+                    // every two overflows clocks Z80 /INT (~245 Hz at T1, TREG3=98).
+                    self.tff3 = !self.tff3;
+                    if !self.tff3 {
+                        t3_ovf = true;
+                    }
                 }
             }
         }

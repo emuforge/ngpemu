@@ -11,8 +11,8 @@ Implemented in `crates/ngpemu-core/src/audio.rs`.
 | Z80 Address | Purpose |
 |---|---|
 | `$0000..=$0FFF` | 4 KiB shared sound RAM (mapped at `$007000..=$007FFF` on TLCS-900/H) |
-| `$4000` | T6W28 right/noise PSG write (noise control, noise tone-2 reload divider, right attenuation) |
-| `$4001` | T6W28 left/tone PSG write (tone 0–2 frequency dividers, left attenuation) |
+| `$4000` | T6W28 noise/left PSG write (noise control, noise tone-2 reload divider, left attenuation) |
+| `$4001` | T6W28 tone/right PSG write (tone 0–2 frequency dividers, right attenuation) |
 | `$8000` | Shared communication latch (`$00BC` on TLCS-900/H) |
 | `$C000` | Write asserts `INT5` (sound IRQ) on the TLCS-900/H |
 
@@ -22,9 +22,10 @@ On the TLCS-900/H side:
 - `$00BA`: writing any value triggers an NMI on the Z80.
 - `$00BC`: reads/writes the shared Z80 communication latch (`$8000`).
 - `$00A2` / `$00A3`: 8-bit unsigned direct PCM DAC outputs (right and left).
-- **Timer 3 (`TO3`) -> Z80 `/INT`:** Each Timer 3 overflow asserts the Z80's maskable `/INT` pin
-  (`IM 1`, vector `$0038`), providing the periodic music/SFX driver tick that retail sound drivers
-  rely on even when `INTT3` priority is disabled on the TLCS-900/H.
+- **Timer 3 (`TO3` / `TFF3`) -> Z80 `/INT`:** Timer 3 toggles flip-flop `TFF3` on each overflow;
+  each falling edge (once every two overflows, ~245 Hz at `T1`, `TREG3 = 98`) asserts the Z80's
+  maskable `/INT` pin (`IM 1`, vector `$0038`), providing the periodic music/SFX driver tick that
+  retail sound drivers rely on even when `INTT3` priority is disabled on the TLCS-900/H.
 
 ## Toshiba T6W28 Stereo PSG
 
