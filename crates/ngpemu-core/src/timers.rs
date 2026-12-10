@@ -560,7 +560,7 @@ impl Peripherals {
         let prev = self.prescaler;
         let next = prev.wrapping_add(cycles);
         self.prescaler = next;
-        let t1_ticks = (next >> 5).wrapping_sub(prev >> 5);
+        let t1_ticks = (next >> 7).wrapping_sub(prev >> 7);
         if t1_ticks == 0 || (self.trun & 0x0F) == 0 {
             return false;
         }
@@ -571,13 +571,13 @@ impl Peripherals {
         let mut t3_ovf = false;
 
         // TMP95C061F prescaler taps (from 6.144 MHz):
-        // T1  = /32   (bit 5 transitions)
-        // T4  = /128  (bit 7 transitions)
-        // T16 = /512  (bit 9 transitions)
-        // T256 = /8192 (bit 13 transitions)
-        let t4_ticks = (next >> 7).wrapping_sub(prev >> 7);
-        let t16_ticks = (next >> 9).wrapping_sub(prev >> 9);
-        let t256_ticks = (next >> 13).wrapping_sub(prev >> 13);
+        // T1   = /128   (bit 7 transitions  -> 48,000 Hz, 20.83 us)
+        // T4   = /512   (bit 9 transitions  -> 12,000 Hz)
+        // T16  = /2048  (bit 11 transitions ->  3,000 Hz)
+        // T256 = /32768 (bit 15 transitions ->  187.5 Hz)
+        let t4_ticks = (next >> 9).wrapping_sub(prev >> 9);
+        let t16_ticks = (next >> 11).wrapping_sub(prev >> 11);
+        let t256_ticks = (next >> 15).wrapping_sub(prev >> 15);
 
         // Timer 0 (internal clocks 1=T1, 2=T4, 3=T16)
         let mut t0_ovf = 0u32;

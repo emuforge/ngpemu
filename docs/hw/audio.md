@@ -11,8 +11,8 @@ Implemented in `crates/ngpemu-core/src/audio.rs`.
 | Z80 Address | Purpose |
 |---|---|
 | `$0000..=$0FFF` | 4 KiB shared sound RAM (mapped at `$007000..=$007FFF` on TLCS-900/H) |
-| `$4000` | T6W28 right-channel PSG write (tone frequency dividers + right attenuation) |
-| `$4001` | T6W28 left-channel PSG write (noise control + left attenuation) |
+| `$4000` | T6W28 right/noise PSG write (noise control, noise tone-2 reload divider, right attenuation) |
+| `$4001` | T6W28 left/tone PSG write (tone 0–2 frequency dividers, left attenuation) |
 | `$8000` | Shared communication latch (`$00BC` on TLCS-900/H) |
 | `$C000` | Write asserts `INT5` (sound IRQ) on the TLCS-900/H |
 

@@ -383,18 +383,18 @@ impl Bios {
 
 fn irq_from_bios_code(code: u8) -> Option<IrqSource> {
     match code {
-        0x00 | 0x04 => Some(IrqSource::VBlank),
-        0x01 => Some(IrqSource::Timer0),
-        0x02 => Some(IrqSource::Timer1),
-        0x03 => Some(IrqSource::Timer2),
-        0x05 => Some(IrqSource::Sound),
-        0x06 => Some(IrqSource::Timer3),
-        0x07 => Some(IrqSource::SerialTx0),
-        0x08 => Some(IrqSource::SerialRx0),
-        0x09 => Some(IrqSource::Dma0),
-        0x0A => Some(IrqSource::Dma1),
-        0x0B => Some(IrqSource::Dma2),
-        0x0C => Some(IrqSource::Dma3),
+        0x00 => Some(IrqSource::VBlank),
+        0x01 => Some(IrqSource::Sound),
+        0x02 => Some(IrqSource::Timer0),
+        0x03 => Some(IrqSource::Timer1),
+        0x04 => Some(IrqSource::Timer2),
+        0x05 => Some(IrqSource::Timer3),
+        0x06 => Some(IrqSource::SerialTx0),
+        0x07 => Some(IrqSource::SerialRx0),
+        0x08 => Some(IrqSource::Dma0),
+        0x09 => Some(IrqSource::Dma1),
+        0x0A => Some(IrqSource::Dma2),
+        0x0B => Some(IrqSource::Dma3),
         _ => None,
     }
 }

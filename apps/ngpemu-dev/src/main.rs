@@ -369,6 +369,17 @@ fn main() -> ExitCode {
                 ngp.hw.audio.dac_active,
                 ngp.hw.bios.call_counts,
             );
+            println!(
+                "audio: z80_pc={:04X} halted={} comm={:02X} periods={:?} n_t2={} volL={:X?} volR={:X?} noise={:02X}",
+                ngp.hw.audio.z80.pc,
+                ngp.hw.audio.z80.halted,
+                ngp.hw.audio.comm_byte,
+                ngp.hw.audio.psg.tone_period,
+                ngp.hw.audio.psg.noise_tone2_period,
+                ngp.hw.audio.psg.vol_left,
+                ngp.hw.audio.psg.vol_right,
+                ngp.hw.audio.psg.noise_ctrl,
+            );
             let vblank_vec = u32::from_le_bytes([
                 ngp.hw.ram[0x2FCC],
                 ngp.hw.ram[0x2FCD],
@@ -396,6 +407,173 @@ fn main() -> ExitCode {
                 *b = ngp.hw.read8(pc.wrapping_add(k as u32));
             }
             println!("  mem[pc..+8] = {:02X?}", bytes);
+            ExitCode::SUCCESS
+        }
+        "state" => {
+            let state_path = match args.get(2) {
+                Some(p) => Path::new(p),
+                None => {
+                    eprintln!("usage: ngpemu-dev state <rom> <state_file>");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let st_bytes = match fs::read(state_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("read state error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let slice = if let Some(pos) = st_bytes.windows(8).position(|w| w == b"NGPSTATE") {
+                &st_bytes[pos..]
+            } else {
+                &st_bytes[..]
+            };
+            if let Err(e) = ngp.load_state(slice) {
+                eprintln!("load_state error: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "frames={} pc={:06X} sr={:04X} xsp={:06X} gear={}",
+                ngp.frames,
+                ngp.cpu.pc,
+                ngp.cpu.sr,
+                ngp.cpu.xsp(),
+                ngp.hw.periph.clock_gear,
+            );
+            println!(
+                "timers: trun={:02X} t01mod={:02X} t23mod={:02X} treg={:02X?} tcnt={:02X?} inte={:02X?}",
+                ngp.hw.periph.trun,
+                ngp.hw.periph.t01mod,
+                ngp.hw.periph.t23mod,
+                ngp.hw.periph.treg,
+                ngp.hw.periph.tcnt,
+                ngp.hw.periph.inte,
+            );
+            for (i, d) in ngp.hw.periph.dma.iter().enumerate() {
+                println!(
+                    "  dma[{i}]: src={:06X} dst={:06X} cnt={} mode={:02X} vec={:02X}",
+                    d.src, d.dst, d.count, d.mode, d.start_vec
+                );
+            }
+            for slot in 0..18usize {
+                let off = 0x2FB8 + slot * 4;
+                let v = u32::from_le_bytes([
+                    ngp.hw.ram[off],
+                    ngp.hw.ram[off + 1],
+                    ngp.hw.ram[off + 2],
+                    ngp.hw.ram[off + 3],
+                ]);
+                if v != 0x00FF_F200 {
+                    println!("  ram_vec[${:04X}] = {:06X}", 0x6FB8 + slot * 4, v);
+                }
+            }
+            println!(
+                "kge: ctrl={:02X} win=({},{},{},{}) 2d={:02X} prio={:02X} s1=({},{}) s2=({},{}) bgc={:02X} mode={:02X}",
+                ngp.hw.kge.vram[0x0000],
+                ngp.hw.kge.vram[0x0002],
+                ngp.hw.kge.vram[0x0003],
+                ngp.hw.kge.vram[0x0004],
+                ngp.hw.kge.vram[0x0005],
+                ngp.hw.kge.vram[0x0012],
+                ngp.hw.kge.vram[0x0030],
+                ngp.hw.kge.vram[0x0032],
+                ngp.hw.kge.vram[0x0033],
+                ngp.hw.kge.vram[0x0034],
+                ngp.hw.kge.vram[0x0035],
+                ngp.hw.kge.vram[0x0118],
+                ngp.hw.kge.vram[0x07E2],
+            );
+            println!(
+                "audio: z80_active={} dac_active={} dac=({:02X},{:02X}) comm={:02X} z80_pc={:04X} halted={} psg_periods={:?} volL={:X?} volR={:X?} noise={:02X}",
+                ngp.hw.audio.z80_active,
+                ngp.hw.audio.dac_active,
+                ngp.hw.audio.dac_left,
+                ngp.hw.audio.dac_right,
+                ngp.hw.audio.comm_byte,
+                ngp.hw.audio.z80.pc,
+                ngp.hw.audio.z80.halted,
+                ngp.hw.audio.psg.tone_period,
+                ngp.hw.audio.psg.vol_left,
+                ngp.hw.audio.psg.vol_right,
+                ngp.hw.audio.psg.noise_ctrl,
+            );
+            // Step 1 full frame, logging scanline transitions where scroll/window/bgc/prio change.
+            let mut prev_scan = ngp.hw.kge.scanline;
+            let mut prev_regs = [0u8; 10];
+            let mut rem = ngpemu_core::kge::CYCLES_PER_FRAME;
+            let mut t0_irqs = 0u32;
+            let mut t3_ovfs = 0u32;
+            while rem > 0 {
+                let c = ngp.cpu.step(&mut ngp.hw);
+                let step_c = c.saturating_mul(ngp.hw.periph.clock_divider()).min(rem);
+                rem -= step_c;
+                let ev = ngp.hw.kge.tick(step_c);
+                if ev.hblank {
+                    let fired = ngp.hw.periph.pulse_hblank();
+                    if fired[0] {
+                        t0_irqs += 1;
+                    }
+                }
+                if ev.vblank_irq {
+                    ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::VBlank);
+                }
+                if ngp.hw.periph.tick_timers(step_c) {
+                    t3_ovfs += 1;
+                    ngp.hw.audio.request_z80_irq();
+                }
+                ngp.hw.audio.tick(step_c);
+                if ngp.hw.audio.take_main_irq() {
+                    ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::Sound);
+                }
+                let min_l = ngp.cpu.iff();
+                if let Some((src, lvl)) = ngp.hw.periph.highest_pending_irq(min_l)
+                    && ngp.cpu.accept_interrupt(&mut ngp.hw, lvl, src.vector_addr()) > 0
+                {
+                    ngp.hw.periph.clear_irq(src);
+                }
+                if ngp.hw.kge.scanline != prev_scan {
+                    let y = prev_scan;
+                    prev_scan = ngp.hw.kge.scanline;
+                    let regs = [
+                        ngp.hw.kge.vram[0x0002],
+                        ngp.hw.kge.vram[0x0003],
+                        ngp.hw.kge.vram[0x0004],
+                        ngp.hw.kge.vram[0x0005],
+                        ngp.hw.kge.vram[0x0030],
+                        ngp.hw.kge.vram[0x0032],
+                        ngp.hw.kge.vram[0x0033],
+                        ngp.hw.kge.vram[0x0034],
+                        ngp.hw.kge.vram[0x0035],
+                        ngp.hw.kge.vram[0x0118],
+                    ];
+                    if y == 0 || regs != prev_regs {
+                        println!(
+                            "  line {:3}: win=({},{},{},{}) prio={:02X} s1=({},{}) s2=({},{}) bgc={:02X}",
+                            y,
+                            regs[0],
+                            regs[1],
+                            regs[2],
+                            regs[3],
+                            regs[4],
+                            regs[5],
+                            regs[6],
+                            regs[7],
+                            regs[8],
+                            regs[9],
+                        );
+                        prev_regs = regs;
+                    }
+                }
+            }
+            println!("1-frame summary: t0_irqs={t0_irqs} t3_ovfs={t3_ovfs}");
             ExitCode::SUCCESS
         }
         "trace" => {

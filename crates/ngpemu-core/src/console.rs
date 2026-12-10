@@ -737,4 +737,24 @@ mod tests {
         assert_eq!(ngp.hw.ram[0x2C5A], 1);
         assert_eq!(ngp.hw.ram[0x2C5B], 0);
     }
+
+    #[test]
+    fn bios_intlvset_code_2_sets_timer0_priority() {
+        let rom = make_bootable_rom();
+        let mut ngp = NeoGeoPocket::load(&rom).unwrap();
+        // VECT_INTLVSET (0x04): RB3 = level 3, RC3 = 2 (INTT0)
+        ngp.cpu.write_r8_ext(0x35, 3);
+        ngp.cpu.write_r8_ext(0x34, 2);
+        ngp.hw.bios.exec_syscall(
+            0x04,
+            &mut ngp.cpu,
+            &mut ngp.hw.ram,
+            &mut ngp.hw.kge,
+            &mut ngp.hw.periph,
+            &mut ngp.hw.cart,
+        );
+        // $0073 (inte[3]): low nibble is INTT0, high nibble is INTT1.
+        assert_eq!(ngp.hw.periph.inte[3] & 0x07, 3);
+        assert_eq!((ngp.hw.periph.inte[3] >> 4) & 0x07, 0);
+    }
 }

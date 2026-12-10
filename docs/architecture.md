@@ -25,12 +25,13 @@ The TLCS-900/H master clock (`6.144 MHz`) drives the entire console:
   each visible scanline (`0..152`), renders the 160-pixel line into the internal `0x0BGR`
   framebuffer and pulses `TI0` (HBlank). Entering scanline `152` sets VBlank and raises `INT4`
   when `$8000` bit 7 is set.
-- **TMP95C061F timers (`timers.rs`):** advance from the shared master prescaler (`T1 = /32`,
-  `T4 = /128`, `T16 = /512`, `T256 = /8192`) plus KGE HBlank pulses (`TI0` -> Timer 0). Timer 3
+- **TMP95C061F timers (`timers.rs`):** advance from the shared master prescaler (`T1 = /128`,
+  `T4 = /512`, `T16 = /2048`, `T256 = /32768`) plus KGE HBlank pulses (`TI0` -> Timer 0). Timer 3
   overflows (`TO3`) assert `/INT` on the Z80 sound CPU.
 - **Z80 + T6W28 + mixer (`audio.rs`):** runs `forge-z80` at half the master clock (`3.072 MHz`),
-  clocks the T6W28 stereo PSG at `96 kHz` (`3.072 MHz / 32`), and mixes PSG + dual 8-bit direct
-  DACs into interleaved `48,000 Hz` stereo `i16` samples (`128` master cycles per output sample).
+  clocks the T6W28 stereo PSG half-wave counters at `192 kHz` (`3.072 MHz / 16`), and mixes PSG +
+  dual 8-bit direct DACs into interleaved `48,000 Hz` stereo `i16` samples (`128` master cycles per
+  output sample).
 
 ## Inter-Component Communication
 

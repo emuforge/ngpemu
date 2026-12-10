@@ -23,13 +23,15 @@ const VOL_TABLE: [i32; 16] =
 /// independent left/right attenuation).
 #[derive(Clone, Debug)]
 pub struct T6w28 {
-    /// 10-bit tone period reload registers (channels 0..2).
+    /// 10-bit tone period reload registers (channels 0..2, written via `$4001`).
     pub tone_period: [u16; 3],
     /// Current tone countdown timers.
     pub tone_counter: [u16; 3],
     /// Current square-wave polarity (`true` = high, `false` = low).
     pub tone_out: [bool; 3],
-    /// Noise control register (bits 2..0: bit 2 = white/periodic, bits 1..0 = rate).
+    /// Dedicated 10-bit tone-2 reload register on the noise half (`$4000`, used when `noise_ctrl & 3 == 3`).
+    pub noise_tone2_period: u16,
+    /// Noise control register (bits 2..0: bit 2 = white/periodic, bits 1..0 = rate, written via `$4000`).
     pub noise_ctrl: u8,
     /// Noise countdown timer.
     pub noise_counter: u16,
@@ -62,6 +64,7 @@ impl T6w28 {
             tone_period: [1; 3],
             tone_counter: [1; 3],
             tone_out: [true; 3],
+            noise_tone2_period: 1,
             noise_ctrl: 0,
             noise_counter: 16,
             noise_lfsr: 0x8000,
@@ -74,8 +77,8 @@ impl T6w28 {
         }
     }
 
-    /// Write a byte to the T6W28 right port (`Z80 $4000`): tone frequency
-    /// dividers and right-channel attenuation.
+    /// Write a byte to the T6W28 right/noise port (`Z80 $4000`):
+    /// noise control, noise tone-2 reload divider, and right-channel attenuation.
     pub fn write_right(&mut self, val: u8) {
         if (val & 0x80) != 0 {
             self.latch_right = (val >> 4) & 0x07;
@@ -84,10 +87,9 @@ impl T6w28 {
             let data = u16::from(val & 0x0F);
             if is_vol {
                 self.vol_right[ch] = val & 0x0F;
-            } else if ch < 3 {
-                self.tone_period[ch] = (self.tone_period[ch] & 0x03F0) | data;
-            } else {
-                // Noise register write on right port still updates LFSR mode if used.
+            } else if ch == 2 {
+                self.noise_tone2_period = (self.noise_tone2_period & 0x03F0) | data;
+            } else if ch == 3 {
                 self.noise_ctrl = val & 0x07;
                 self.noise_lfsr = 0x8000;
             }
@@ -96,6 +98,34 @@ impl T6w28 {
             let is_vol = (self.latch_right & 0x01) != 0;
             if is_vol {
                 self.vol_right[ch] = val & 0x0F;
+            } else if ch == 2 {
+                self.noise_tone2_period =
+                    (self.noise_tone2_period & 0x000F) | (u16::from(val & 0x3F) << 4);
+            } else if ch == 3 {
+                self.noise_ctrl = val & 0x07;
+                self.noise_lfsr = 0x8000;
+            }
+        }
+    }
+
+    /// Write a byte to the T6W28 left/tone port (`Z80 $4001`):
+    /// tone 0–2 frequency dividers and left-channel attenuation.
+    pub fn write_left(&mut self, val: u8) {
+        if (val & 0x80) != 0 {
+            self.latch_left = (val >> 4) & 0x07;
+            let ch = ((val >> 5) & 0x03) as usize;
+            let is_vol = (val & 0x10) != 0;
+            let data = u16::from(val & 0x0F);
+            if is_vol {
+                self.vol_left[ch] = val & 0x0F;
+            } else if ch < 3 {
+                self.tone_period[ch] = (self.tone_period[ch] & 0x03F0) | data;
+            }
+        } else {
+            let ch = ((self.latch_left >> 1) & 0x03) as usize;
+            let is_vol = (self.latch_left & 0x01) != 0;
+            if is_vol {
+                self.vol_left[ch] = val & 0x0F;
             } else if ch < 3 {
                 self.tone_period[ch] =
                     (self.tone_period[ch] & 0x000F) | (u16::from(val & 0x3F) << 4);
@@ -103,40 +133,16 @@ impl T6w28 {
         }
     }
 
-    /// Write a byte to the T6W28 left port (`Z80 $4001`): noise control and
-    /// left-channel attenuation.
-    pub fn write_left(&mut self, val: u8) {
-        if (val & 0x80) != 0 {
-            self.latch_left = (val >> 4) & 0x07;
-            let ch = ((val >> 5) & 0x03) as usize;
-            let is_vol = (val & 0x10) != 0;
-            if is_vol {
-                self.vol_left[ch] = val & 0x0F;
-            } else if ch == 3 {
-                self.noise_ctrl = val & 0x07;
-                self.noise_lfsr = 0x8000;
-            }
-        } else {
-            let ch = ((self.latch_left >> 1) & 0x03) as usize;
-            let is_vol = (self.latch_left & 0x01) != 0;
-            if is_vol {
-                self.vol_left[ch] = val & 0x0F;
-            } else if ch == 3 {
-                self.noise_ctrl = val & 0x07;
-                self.noise_lfsr = 0x8000;
-            }
-        }
-    }
-
-    /// Step the PSG by one internal tick (`3.072 MHz / 32 = 96 kHz`).
+    /// Step the PSG by one internal half-wave tick (`3.072 MHz / 16 = 192 kHz`,
+    /// yielding square-wave frequency `3.072 MHz / (32 * period)`).
     #[inline]
     fn step_tick(&mut self) {
         for ch in 0..3 {
             if self.tone_counter[ch] <= 1 {
                 let period = self.tone_period[ch];
-                self.tone_counter[ch] = if period == 0 { 1 } else { period };
-                // Period <= 1 holds output high (standard SN76489 PCM trick).
-                if period <= 1 {
+                self.tone_counter[ch] = if period == 0 { 1024 } else { period };
+                // Period 1 holds output high (standard SN76489/T6W28 DC/PCM trick).
+                if period == 1 {
                     self.tone_out[ch] = true;
                 } else {
                     self.tone_out[ch] = !self.tone_out[ch];
@@ -151,7 +157,13 @@ impl T6w28 {
                 0 => 0x10,
                 1 => 0x20,
                 2 => 0x40,
-                _ => self.tone_period[2].max(1),
+                _ => {
+                    if self.noise_tone2_period == 0 {
+                        1024
+                    } else {
+                        self.noise_tone2_period
+                    }
+                }
             };
             self.noise_out = !self.noise_out;
             if self.noise_out {
@@ -173,15 +185,15 @@ impl T6w28 {
     #[inline]
     pub fn tick(&mut self, z80_cycles: u32) {
         self.psg_div += z80_cycles;
-        if self.psg_div >= 32 {
+        if self.psg_div >= 16 {
             self.tick_slow();
         }
     }
 
     #[cold]
     fn tick_slow(&mut self) {
-        while self.psg_div >= 32 {
-            self.psg_div -= 32;
+        while self.psg_div >= 16 {
+            self.psg_div -= 16;
             self.step_tick();
         }
     }
@@ -434,9 +446,9 @@ mod tests {
     #[test]
     fn t6w28_produces_stereo_square_wave_with_independent_attenuation() {
         let mut psg = T6w28::new();
-        // Set channel 0 period to 8 via right port, right vol = 0 (loud), left vol = 0xF (silent)
-        psg.write_right(0x88); // ch0 tone low = 8
-        psg.write_right(0x00); // ch0 tone high = 0
+        // Set channel 0 period to 8 via left/tone port ($4001), right vol = 0 (loud), left vol = 0xF (silent)
+        psg.write_left(0x88); // ch0 tone low = 8
+        psg.write_left(0x00); // ch0 tone high = 0
         psg.write_right(0x90); // ch0 right vol = 0
         psg.write_left(0x9F); // ch0 left vol = 15 (muted)
 
@@ -444,10 +456,19 @@ mod tests {
         assert_eq!(l1, 0);
         assert!(r1 > 0);
 
-        psg.tick(8 * 32);
+        // One half-period at period=8 (16 Z80 cycles per tick) flips square wave polarity.
+        psg.tick(8 * 16);
         let (l2, r2) = psg.sample();
         assert_eq!(l2, 0);
         assert!(r2 < 0);
+
+        // Writing noise tone-2 frequency on $4000 must not overwrite music tone 2 on $4001.
+        psg.write_left(0xC5); // tone 2 low = 5
+        psg.write_left(0x01); // tone 2 high = 1 -> 0x015
+        psg.write_right(0xC9); // noise tone-2 low = 9
+        psg.write_right(0x02); // noise tone-2 high = 2 -> 0x029
+        assert_eq!(psg.tone_period[2], 0x015);
+        assert_eq!(psg.noise_tone2_period, 0x029);
     }
 
     #[test]

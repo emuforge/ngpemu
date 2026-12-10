@@ -74,6 +74,7 @@ impl Stateful for T6w28 {
         self.latch_right.state(io);
         self.latch_left.state(io);
         self.psg_div.state(io);
+        self.noise_tone2_period.state(io);
     }
 }
 
@@ -166,7 +167,13 @@ fn visit_console(ngp: &mut NeoGeoPocket, io: &mut StateIo) {
         io.blob(&mut ngp.hw.ram);
     });
     io.section(*b"KGE ", 1, |io, _| ngp.hw.kge.state(io));
-    io.section(*b"AUDI", 1, |io, _| ngp.hw.audio.state(io));
+    io.section(*b"AUDI", 2, |io, ver| {
+        if ver < 2 {
+            io.fail("unsupported AUDI savestate version");
+            return;
+        }
+        ngp.hw.audio.state(io);
+    });
     io.section(*b"TIMR", 1, |io, _| ngp.hw.periph.state(io));
     io.section(*b"CART", 1, |io, _| {
         let mut s0 = ngp.hw.cart.cs0.state as u8;
