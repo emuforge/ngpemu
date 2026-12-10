@@ -149,6 +149,8 @@ pub struct Tlcs900h {
     pub halted: bool,
     /// Total executed TLCS-900/H clock cycles.
     pub cycles: u64,
+    /// Last unhandled/reserved primary or secondary opcode `(pc, op1, op2)` for diagnostics.
+    pub last_unhandled: Option<(u32, u8, u8)>,
 }
 
 impl Default for Tlcs900h {
@@ -171,6 +173,7 @@ impl Tlcs900h {
             intnest: 0,
             halted: false,
             cycles: 0,
+            last_unhandled: None,
         }
     }
 
@@ -1311,16 +1314,11 @@ impl Tlcs900h {
             // reg8 extended / short
             0xC7 => {
                 let ext = self.fetch8(bus);
-                self.exec_reg(bus, ext, ext, OpSize::Byte) + 2
+                self.exec_reg(bus, ext, OpSize::Byte) + 2
             }
             0xC8..=0xCF => {
                 let r = op & 7;
-                self.exec_reg(
-                    bus,
-                    Self::short_r8_to_ext(r),
-                    Self::short_r16_to_ext(r),
-                    OpSize::Byte,
-                ) + 1
+                self.exec_reg(bus, Self::short_r8_to_ext(r), OpSize::Byte) + 1
             }
             // src16 extended addressing
             0xD0..=0xD5 => {
@@ -1330,12 +1328,11 @@ impl Tlcs900h {
             // reg16 extended / short
             0xD7 => {
                 let ext = self.fetch8(bus);
-                self.exec_reg(bus, ext, ext, OpSize::Word) + 2
+                self.exec_reg(bus, ext, OpSize::Word) + 2
             }
             0xD8..=0xDF => {
                 let r = op & 7;
-                let ext = Self::short_r16_to_ext(r);
-                self.exec_reg(bus, ext, ext, OpSize::Word) + 1
+                self.exec_reg(bus, Self::short_r16_to_ext(r), OpSize::Word) + 1
             }
             // src32 extended addressing
             0xE0..=0xE5 => {
@@ -1345,12 +1342,11 @@ impl Tlcs900h {
             // reg32 extended / short
             0xE7 => {
                 let ext = self.fetch8(bus);
-                self.exec_reg(bus, ext, ext, OpSize::Long) + 2
+                self.exec_reg(bus, ext, OpSize::Long) + 2
             }
             0xE8..=0xEF => {
                 let r = op & 7;
-                let ext = Self::short_r16_to_ext(r);
-                self.exec_reg(bus, ext, ext, OpSize::Long) + 1
+                self.exec_reg(bus, Self::short_r16_to_ext(r), OpSize::Long) + 1
             }
             // dst extended addressing
             0xF0..=0xF5 => {
@@ -1383,7 +1379,10 @@ impl Tlcs900h {
                 }
             }
             // Reserved opcodes act as NOPs.
-            _ => 2,
+            _ => {
+                self.last_unhandled = Some((self.pc.wrapping_sub(1) & ADDR_MASK, op, 0));
+                2
+            }
         };
 
         self.cycles = self.cycles.wrapping_add(u64::from(cycles));
@@ -1396,10 +1395,12 @@ impl Tlcs900h {
 
     /// Execute a `reg`-prefixed secondary opcode.
     ///
-    /// `ext` is the register code of width `size`. `wide_ext` is the register
-    /// code used by `MUL/MULS/DIV/DIVS rr, #imm` (`0x08..=0x0B`), where a
-    /// short `0xC8..=0xCF` prefix selects the 16-bit register `WA..SP` directly.
-    fn exec_reg<B: Bus>(&mut self, bus: &mut B, ext: u8, wide_ext: u8, size: OpSize) -> u32 {
+    /// `ext` is the register code of width `size`. For `MUL/MULS/DIV/DIVS rr, #imm`
+    /// (`0x08..=0x0B`), the enclosing double-width destination register is
+    /// `ext & 0xFE` (16-bit pair for byte ops, e.g. `0xC9` = `A` -> `WA`) or
+    /// `ext & 0xFC` (32-bit register for word ops, e.g. `0xD8` = `WA` -> `XWA`).
+    fn exec_reg<B: Bus>(&mut self, bus: &mut B, ext: u8, size: OpSize) -> u32 {
+        let wide_ext = if size == OpSize::Byte { ext & 0xFE } else { ext & 0xFC };
         let op2 = self.fetch8(bus);
         match op2 {
             // LD r, #imm
@@ -1595,19 +1596,19 @@ impl Tlcs900h {
                     4
                 }
             }
-            // ANDCF / ORCF / XORCF / LDCF / STCF A, r
+            // ANDCF / ORCF / XORCF / LDCF / STCF #4, r (2-byte op + 1-byte #4 imm)
             0x20..=0x24 => {
-                let bit_idx = (self.read_reg_short(1, OpSize::Byte) & 0x0F)
-                    % (if size == OpSize::Byte { 8 } else { 16 });
-                self.exec_bit_cf_reg(op2 - 0x20, ext, bit_idx, size);
-                3
-            }
-            // ANDCF / ORCF / XORCF / LDCF / STCF #4, r
-            0x28..=0x2C => {
                 let imm = self.fetch8(bus);
                 let bit_idx = u32::from(imm & 0x0F) % (if size == OpSize::Byte { 8 } else { 16 });
-                self.exec_bit_cf_reg(op2 - 0x28, ext, bit_idx, size);
+                self.exec_bit_cf_reg(op2 - 0x20, ext, bit_idx, size);
                 4
+            }
+            // ANDCF / ORCF / XORCF / LDCF / STCF A, r (2-byte op, no immediate)
+            0x28..=0x2C => {
+                let bit_idx = (self.read_reg_short(1, OpSize::Byte) & 0x0F)
+                    % (if size == OpSize::Byte { 8 } else { 16 });
+                self.exec_bit_cf_reg(op2 - 0x28, ext, bit_idx, size);
+                3
             }
             // LDC cr, r
             0x2E => {
@@ -1889,7 +1890,10 @@ impl Tlcs900h {
                 self.write_reg_ext(ext, size, res);
                 5
             }
-            _ => 2,
+            _ => {
+                self.last_unhandled = Some((self.pc.wrapping_sub(1) & ADDR_MASK, 0xC7, op2));
+                2
+            }
         }
     }
 
@@ -2295,7 +2299,10 @@ impl Tlcs900h {
                 let _ = self.alu_sub(a, b, 0, size);
                 5
             }
-            _ => 2,
+            _ => {
+                self.last_unhandled = Some((self.pc.wrapping_sub(1) & ADDR_MASK, 0x80, op2));
+                2
+            }
         }
     }
 
@@ -2472,7 +2479,10 @@ impl Tlcs900h {
                     4
                 }
             }
-            _ => 2,
+            _ => {
+                self.last_unhandled = Some((self.pc.wrapping_sub(1) & ADDR_MASK, 0xB0, op2));
+                2
+            }
         }
     }
 
@@ -2593,14 +2603,14 @@ mod tests {
         let mut bus = FlatBus::new(0x10000);
         let mut cpu = Tlcs900h::new();
         cpu.pc = 0x100;
-        // LD WA, 12; MUL WA, #8 (10) -> 120; DIV WA, #8 (7) -> Q=17 (0x11), R=1 (0x01) -> 0x0111
+        // LD WA, 12; MUL WA, #8 (0xC9 = A -> WA, 10) -> 120; DIV WA, #8 (7) -> Q=17 (0x11), R=1 (0x01) -> 0x0111
         bus.load(
             0x100,
             &[
                 0x30, 0x0C, 0x00, // LD WA, 12
-                0xC8, 0x08, 0x0A, // MUL WA, 10
-                0xC8, 0x0A, 0x07, // DIV WA, 7
-                0xC8, 0x0A, 0x00, // DIV WA, 0 -> V=1
+                0xC9, 0x08, 0x0A, // MUL WA, 10 (prefix C9 = A -> WA)
+                0xC9, 0x0A, 0x07, // DIV WA, 7
+                0xC9, 0x0A, 0x00, // DIV WA, 0 -> V=1
             ],
         );
         cpu.step(&mut bus);
@@ -2725,5 +2735,29 @@ mod tests {
         cpu.step(&mut bus);
         assert_eq!(cpu.read_reg_short(1, OpSize::Byte), 0x08);
         assert!(cpu.flag(flag::C));
+    }
+
+    #[test]
+    fn ldcf_immediate_and_register_a_encodings_have_exact_lengths() {
+        let mut bus = FlatBus::new(0x10000);
+        let mut cpu = Tlcs900h::new();
+        cpu.pc = 0x100;
+        // E = 0x08 (bit 3 set), A = 3
+        cpu.write_reg_short(5, OpSize::Byte, 0x08);
+        cpu.write_reg_short(1, OpSize::Byte, 3);
+        // CD 23 03 = LDCF #3, E (3 bytes) -> C=1
+        // CD 2B    = LDCF A, E  (2 bytes) -> C=1
+        // CD 23 02 = LDCF #2, E (3 bytes) -> C=0
+        bus.load(0x100, &[0xCD, 0x23, 0x03, 0xCD, 0x2B, 0xCD, 0x23, 0x02]);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x103);
+        assert!(cpu.flag(flag::C));
+        cpu.set_flag(flag::C, false);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x105);
+        assert!(cpu.flag(flag::C));
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x108);
+        assert!(!cpu.flag(flag::C));
     }
 }

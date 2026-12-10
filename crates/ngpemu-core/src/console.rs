@@ -199,8 +199,8 @@ impl Bus for Hardware {
         if !self.bios.hle {
             return None;
         }
-        // Check HLE BIOS vector stubs ($FFF000..$FFF05F)
-        if (HLE_SYSCALL_BASE..HLE_SYSCALL_BASE + 96).contains(&pc) && (pc & 3) == 0 {
+        // Check HLE BIOS vector stubs ($FFF000..$FFF06F, 28 entries)
+        if (HLE_SYSCALL_BASE..HLE_SYSCALL_BASE + 112).contains(&pc) && (pc & 3) == 0 {
             let idx = ((pc - HLE_SYSCALL_BASE) >> 2) as usize;
             self.bios.exec_syscall(
                 idx,
@@ -321,7 +321,7 @@ impl NeoGeoPocket {
         self.frames = 0;
 
         if self.hw.bios.hle {
-            self.hw.bios.call_counts = [0; 24];
+            self.hw.bios.call_counts = [0; 28];
             self.hw.kge.is_color_hw = self.hw.is_color_hw;
             self.hw.bios.init_handoff(
                 &mut self.cpu,

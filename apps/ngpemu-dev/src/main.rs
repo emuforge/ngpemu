@@ -375,7 +375,120 @@ fn main() -> ExitCode {
                 ngp.hw.ram[0x2FCE],
                 ngp.hw.ram[0x2FCF],
             ]);
-            println!("user_vblank_vec={vblank_vec:06X}");
+            println!("user_vblank_vec={vblank_vec:06X} unhandled={:06X?}", ngp.cpu.last_unhandled);
+            // Print all non-default user RAM vectors ($6FB8..$6FFC)
+            for slot in 0..18usize {
+                let off = 0x2FB8 + slot * 4;
+                let v = u32::from_le_bytes([
+                    ngp.hw.ram[off],
+                    ngp.hw.ram[off + 1],
+                    ngp.hw.ram[off + 2],
+                    ngp.hw.ram[off + 3],
+                ]);
+                if v != 0x00FF_F200 {
+                    println!("  ram_vec[${:04X}] = {:06X}", 0x6FB8 + slot * 4, v);
+                }
+            }
+            // Print bytes around PC
+            let pc = ngp.cpu.pc;
+            let mut bytes = [0u8; 8];
+            for (k, b) in bytes.iter_mut().enumerate() {
+                *b = ngp.hw.read8(pc.wrapping_add(k as u32));
+            }
+            println!("  mem[pc..+8] = {:02X?}", bytes);
+            ExitCode::SUCCESS
+        }
+        "trace" => {
+            let mut ngp = match load_console(&data, fw_ref) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("load error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let max_steps = frames.max(1);
+            let mut bios_logged = 0usize;
+            let mut ring = [(0u32, 0u32, 0u16, 0u8); 32];
+            let mut ring_i = 0usize;
+            let mut dumped_halt = false;
+            for step in 0..max_steps {
+                let pc = ngp.cpu.pc;
+                let op = ngp.hw.read8(pc);
+                ring[ring_i & 31] = (pc, ngp.cpu.xsp(), ngp.cpu.sr, op);
+                ring_i += 1;
+                if (op == 0xF9 || (0x00FF_F000..0x00FF_F070).contains(&pc)) && bios_logged < 20 {
+                    println!(
+                        "step={step} BIOS pc={pc:06X} op={op:02X} RW3={:02X} RA3={:02X} RB3={:02X} RC3={:02X} RD3={:02X} RE3={:02X} XWA3={:08X} XBC3={:08X} XDE3={:08X} XHL3={:08X} SP={:06X}",
+                        ngp.cpu.read_r8_ext(0x31),
+                        ngp.cpu.read_r8_ext(0x30),
+                        ngp.cpu.read_r8_ext(0x35),
+                        ngp.cpu.read_r8_ext(0x34),
+                        ngp.cpu.read_r8_ext(0x39),
+                        ngp.cpu.read_r8_ext(0x38),
+                        ngp.cpu.read_r32_ext(0x30),
+                        ngp.cpu.read_r32_ext(0x34),
+                        ngp.cpu.read_r32_ext(0x38),
+                        ngp.cpu.read_r32_ext(0x3C),
+                        ngp.cpu.xsp(),
+                    );
+                    bios_logged += 1;
+                }
+                let was_halted = ngp.cpu.halted;
+                let prev_unhandled = ngp.cpu.last_unhandled;
+                let c = ngp.cpu.step(&mut ngp.hw);
+                if !dumped_halt
+                    && ((!was_halted && ngp.cpu.halted)
+                        || ngp.cpu.last_unhandled != prev_unhandled
+                        || (ngp.cpu.pc < 0x200000 && ngp.cpu.pc >= 0x008000)
+                        || (ngp.cpu.pc >= 0x400000 && ngp.cpu.pc < 0x800000)
+                        || (ngp.cpu.pc == 0x00FF_F200 && step > 1000))
+                {
+                    dumped_halt = true;
+                    println!(
+                        "TRIGGER at step={step} pc={:06X} sp={:06X} halted={} unhandled={:06X?}",
+                        ngp.cpu.pc,
+                        ngp.cpu.xsp(),
+                        ngp.cpu.halted,
+                        ngp.cpu.last_unhandled
+                    );
+                    let start = ring_i.saturating_sub(24);
+                    for k in start..ring_i {
+                        let (rpc, rsp, rsr, rop) = ring[k & 31];
+                        let b1 = ngp.hw.read8(rpc.wrapping_add(1));
+                        let b2 = ngp.hw.read8(rpc.wrapping_add(2));
+                        let b3 = ngp.hw.read8(rpc.wrapping_add(3));
+                        println!(
+                            "  hist pc={rpc:06X} sp={rsp:06X} sr={rsr:04X} bytes=[{rop:02X} {b1:02X} {b2:02X} {b3:02X}]"
+                        );
+                    }
+                }
+                let step_c = c.saturating_mul(ngp.hw.periph.clock_divider());
+                let ev = ngp.hw.kge.tick(step_c);
+                if ev.hblank {
+                    ngp.hw.periph.pulse_hblank();
+                }
+                if ev.vblank_irq {
+                    ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::VBlank);
+                }
+                ngp.hw.periph.tick_timers(step_c);
+                ngp.hw.audio.tick(step_c);
+                if ngp.hw.audio.take_main_irq() {
+                    ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::Sound);
+                }
+                let min_l = ngp.cpu.iff();
+                if let Some((src, lvl)) = ngp.hw.periph.highest_pending_irq(min_l)
+                    && ngp.cpu.accept_interrupt(&mut ngp.hw, lvl, src.vector_addr()) > 0
+                {
+                    ngp.hw.periph.clear_irq(src);
+                }
+            }
+            println!(
+                "done pc={:06X} sr={:04X} sp={:06X} halted={}",
+                ngp.cpu.pc,
+                ngp.cpu.sr,
+                ngp.cpu.xsp(),
+                ngp.cpu.halted
+            );
             ExitCode::SUCCESS
         }
         _ => {

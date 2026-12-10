@@ -55,8 +55,8 @@ pub struct Bios {
     pub rom: Vec<u8>,
     /// True when using our built-in HLE replacement (always true in standard builds).
     pub hle: bool,
-    /// Diagnostic count of HLE BIOS vector calls invoked during a run.
-    pub call_counts: [u32; 24],
+    /// Diagnostic count of HLE BIOS vector calls invoked during a run (`0..=27`).
+    pub call_counts: [u32; 28],
 }
 
 impl Default for Bios {
@@ -70,8 +70,8 @@ impl Bios {
     pub fn new_hle() -> Self {
         let mut rom = vec![0xFFu8; 0x10000];
 
-        // Fill HLE syscall stubs ($FFF000..$FFF060) with `RET` (0x0E) as safe fallback.
-        for i in 0..24u32 {
+        // Fill HLE syscall stubs ($FFF000..$FFF070, 28 entries) with `RET` (0x0E) as safe fallback.
+        for i in 0..28u32 {
             let stub_addr = HLE_SYSCALL_BASE + i * 4;
             let off = (stub_addr & 0xFFFF) as usize;
             rom[off] = 0x0E; // RET
@@ -119,7 +119,7 @@ impl Bios {
         write_vec(&mut rom, 0x00FF_FF7C, HLE_IRQ_STUB_BASE + 56); // INTTC2 -> $6FF8
         write_vec(&mut rom, 0x00FF_FF80, HLE_IRQ_STUB_BASE + 60); // INTTC3 -> $6FFC
 
-        Self { rom, hle: true, call_counts: [0; 24] }
+        Self { rom, hle: true, call_counts: [0; 28] }
     }
 
     /// Construct from an external 64 KiB BIOS image (used only by developer
@@ -128,7 +128,7 @@ impl Bios {
         if bytes.len() != 0x10000 {
             return None;
         }
-        Some(Self { rom: bytes.to_vec(), hle: false, call_counts: [0; 24] })
+        Some(Self { rom: bytes.to_vec(), hle: false, call_counts: [0; 28] })
     }
 
     /// Read a byte from `$FF0000..=$FFFFFF`.
@@ -258,16 +258,16 @@ impl Bios {
         let xhl3 = cpu.read_r32_ext(0x3C) & ADDR_MASK;
 
         match vec_idx {
-            // 0: VECT_SHUTDOWN — put CPU into halt state
-            0 => {
+            // 0x00 ($FFFE00): VECT_SHUTDOWN — put CPU into halt state
+            0x00 => {
                 cpu.halted = true;
             }
-            // 1: VECT_CLOCKGEARSET — RB3 bits 2..0 select clock divider ($0080)
-            1 => {
+            // 0x01 ($FFFE04): VECT_CLOCKGEARSET — RB3 bits 2..0 select clock divider ($0080)
+            0x01 => {
                 periph.write_sfr(0x80, rb3 & 0x07);
             }
-            // 2: VECT_RTCGET — write 7 packed BCD bytes to (XHL3)
-            2 => {
+            // 0x02 ($FFFE08): VECT_RTCGET — write 7 packed BCD bytes to (XHL3)
+            0x02 => {
                 let bytes = [
                     periph.rtc.read_reg(0x91),
                     periph.rtc.read_reg(0x92),
@@ -281,22 +281,24 @@ impl Bios {
                     write_ram_checked(ram, xhl3.wrapping_add(i as u32), b);
                 }
             }
-            // 3: VECT_INTLVSET — RB3 = level (0..=6), RC3 = interrupt source index
-            3 => {
+            // 0x03 ($FFFE0C): reserved / RTC set
+            0x03 => {}
+            // 0x04 ($FFFE10): VECT_INTLVSET — RB3 = level (0..=6), RC3 = interrupt source index
+            0x04 => {
                 let level = rb3 & 0x07;
                 if let Some(src) = irq_from_bios_code(rc3) {
                     periph.set_irq_level(src, level);
                 }
             }
-            // 4: VECT_SYSFONTSET — upload 8×8 1bpp font into KGE tile RAM ($A000)
+            // 0x05 ($FFFE14): VECT_SYSFONTSET — upload 8×8 1bpp font into KGE tile RAM ($A000)
             // RA3 bits 1..0 = foreground 2bpp color, bits 5..4 = background 2bpp color
-            4 => {
+            0x05 => {
                 let fg = ra3 & 0x03;
                 let bg = (ra3 >> 4) & 0x03;
                 upload_sysfont(kge, fg, bg);
             }
-            // 5: VECT_FLASHWRITE — write RBC3 * 256 bytes from (XHL3) to chip RA3 at XDE3
-            5 => {
+            // 0x06 ($FFFE18): VECT_FLASHWRITE — write RBC3 * 256 bytes from (XHL3) to chip RA3 at XDE3
+            0x06 => {
                 let len = usize::from(rbc3) * 256;
                 let mut tmp = vec![0u8; len];
                 for (i, dst) in tmp.iter_mut().enumerate() {
@@ -308,29 +310,28 @@ impl Bios {
                 cart.bios_flash_write(chip, offset, &tmp);
                 cpu.write_r8_ext(0x30, 0x00); // RA3 = 0 (success)
             }
-            // 6: VECT_FLASHALLERS — erase entire Flash chip RA3
-            6 => {
+            // 0x07 ($FFFE1C): VECT_FLASHALLERS — erase entire Flash chip RA3
+            0x07 => {
                 cart.bios_flash_erase_all(ra3 & 0x01);
                 cpu.write_r8_ext(0x30, 0x00);
             }
-            // 7: VECT_FLASHERS — erase block RB3 on Flash chip RA3
-            7 => {
+            // 0x08 ($FFFE20): VECT_FLASHERS — erase block RB3 on Flash chip RA3
+            0x08 => {
                 let ok = cart.bios_flash_erase_block(ra3 & 0x01, usize::from(rb3));
                 cpu.write_r8_ext(0x30, if ok { 0x00 } else { 0xFF });
             }
-            // 8..=10: VECT_ALARMSET / VECT_ALARMDOWNSET / VECT_FLASHPROTECT
-            8..=10 => {
+            // 0x09..=0x0B ($FFFE24..$FFFE2C): VECT_ALARMSET / VECT_ALARMDOWNSET / VECT_FLASHPROTECT
+            0x09..=0x0B => {
                 cpu.write_r8_ext(0x30, 0x00);
             }
-            // 11: VECT_GEMODESET — bit 7 of RA3 selects K1GE mono (1) vs K2GE color (0)
-            11 => {
+            // 0x0E ($FFFE38): VECT_GEMODESET — bit 7 of RA3 selects K1GE mono (1) vs K2GE color (0)
+            0x0E => {
                 if kge.is_color_hw {
                     kge.write8(0x07E2, ra3 & 0x80);
                 }
             }
-            // 12..=23: VECT_COM* serial link calls (stubbed cleanly as no link partner)
-            12..=23 => {
-                // Report no error / empty receive buffer so games polling link don't hang.
+            // 0x10..=0x1A ($FFFE40..$FFFE68): VECT_COM* serial link calls (no link partner)
+            0x10..=0x1A => {
                 cpu.write_r8_ext(0x30, 0x00);
                 cpu.write_r8_ext(0x35, 0x00);
                 cpu.write_reg_ext(0x34, OpSize::Byte, 0x00);
