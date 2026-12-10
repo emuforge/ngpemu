@@ -656,5 +656,10 @@ mod tests {
         let ngp = NeoGeoPocket::load(&rom).unwrap();
         assert_eq!(ngp.cpu.pc, 0x0020_0040);
         assert_eq!(ngp.cpu.read_r32_ext(0xF0), 0x0020_0040);
+        // 512 KiB (4 Mbit) CS0 Flash chip, no CS1 chip.
+        assert_eq!(ngp.hw.ram[0x2C58], 1);
+        assert_eq!(ngp.hw.ram[0x2C59], 0);
+        assert_eq!(ngp.hw.ram[0x2C5A], 1);
+        assert_eq!(ngp.hw.ram[0x2C5B], 0);
     }
 }

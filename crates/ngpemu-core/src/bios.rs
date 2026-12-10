@@ -167,6 +167,26 @@ impl Bios {
         // initializing XIX, which clobbers TRUN/INTE if XIX is left at 0.
         cpu.write_r32_ext(0xF0, entry);
 
+        // Populate Flash chip descriptors in BIOS work RAM ($006C58..=$006C5B):
+        //   $6C58 / $6C59: CS0 / CS1 capacity code (0=none, 1=4Mbit, 2=8Mbit, 3=16Mbit)
+        //   $6C5A / $6C5B: CS0 / CS1 manufacturer type (0=none, 1=Toshiba)
+        // Retail games using the SNK Flash library (e.g. Sonic Pocket Adventure,
+        // Big Bang Pro Wrestling) check these bytes before issuing JEDEC commands.
+        let chip_code = |len: usize| -> u8 {
+            match len {
+                0 => 0,
+                1..=524_288 => 1,
+                524_289..=1_048_576 => 2,
+                _ => 3,
+            }
+        };
+        let cs0_code = chip_code(cart.cs0.len());
+        let cs1_code = chip_code(cart.cs1.len());
+        ram[0x2C58] = cs0_code;
+        ram[0x2C59] = cs1_code;
+        ram[0x2C5A] = u8::from(cs0_code != 0);
+        ram[0x2C5B] = u8::from(cs1_code != 0);
+
         // Populate system work area in RAM ($006F80..=$006FFF -> ram[0x2F80..0x3000]).
         let sys = 0x2F80usize;
         // $6F80..$6F81: Battery voltage (0x03FF = full)
