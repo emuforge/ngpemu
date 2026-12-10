@@ -341,8 +341,9 @@ pub struct Peripherals {
     pub clock_gear: u8,
     /// Cached clock divider derived from `clock_gear`.
     clock_div: u32,
-    /// Cached flag: true if any `inte` byte currently has a pending bit (`0x88`) set.
-    any_pending_irq: bool,
+    /// Cached highest priority level (`1..=6`) among currently pending enabled interrupts,
+    /// or `0` if no enabled interrupt is pending.
+    max_pending_irq_level: u8,
     /// Deterministic BCD RTC.
     pub rtc: Rtc,
     /// Current controller input state (`$00B0`).
@@ -373,7 +374,7 @@ impl Peripherals {
             dma: [MicroDmaChannel::default(); 4],
             clock_gear: 0,
             clock_div: 1,
-            any_pending_irq: false,
+            max_pending_irq_level: 0,
             rtc: Rtc::default(),
             input: Input::NONE,
             power_status: 0x02, // Power on, battery good
@@ -398,11 +399,22 @@ impl Peripherals {
 
     #[inline]
     fn recompute_pending_irq(&mut self) {
-        let mut any = 0u8;
+        let mut max_lvl = 0u8;
         for &b in &self.inte {
-            any |= b;
+            if (b & 0x08) != 0 {
+                let lvl = b & 0x07;
+                if lvl > max_lvl {
+                    max_lvl = lvl;
+                }
+            }
+            if (b & 0x80) != 0 {
+                let lvl = (b >> 4) & 0x07;
+                if lvl > max_lvl {
+                    max_lvl = lvl;
+                }
+            }
         }
-        self.any_pending_irq = (any & 0x88) != 0;
+        self.max_pending_irq_level = max_lvl;
     }
 
     /// Read a byte from the SFR space `$0000..=$00FF`.
@@ -507,8 +519,12 @@ impl Peripherals {
     #[inline]
     pub fn request_irq(&mut self, src: IrqSource) {
         let (idx, shift) = src.inte_loc();
-        self.inte[idx] |= 0x08 << shift;
-        self.any_pending_irq = true;
+        let b = self.inte[idx] | (0x08 << shift);
+        self.inte[idx] = b;
+        let lvl = (b >> shift) & 0x07;
+        if lvl > self.max_pending_irq_level {
+            self.max_pending_irq_level = lvl;
+        }
     }
 
     /// Clear a pending interrupt source.
@@ -524,19 +540,87 @@ impl Peripherals {
         let (idx, shift) = src.inte_loc();
         let mask = 0x07u8 << shift;
         self.inte[idx] = (self.inte[idx] & !mask) | ((level & 0x07) << shift);
+        self.recompute_pending_irq();
     }
 
-    /// Fast check: true if any interrupt source currently has its pending bit set.
+    /// Fast check: true if any enabled interrupt source currently has its pending bit set.
     #[inline]
     pub const fn has_pending_irq(&self) -> bool {
-        self.any_pending_irq
+        self.max_pending_irq_level > 0
+    }
+
+    /// Highest priority level (`1..=6`) among currently pending enabled interrupts,
+    /// or `0` if none are deliverable.
+    #[inline]
+    pub const fn max_pending_irq_level(&self) -> u8 {
+        self.max_pending_irq_level
+    }
+
+    /// Exact master-clock cycles until the earliest internal-prescaler timer overflow,
+    /// or `u32::MAX` if no timer is clocked by the internal prescaler.
+    ///
+    /// Cascaded timers (`T1` on `T0` overflow, `T3` on `T2` overflow) can only fire
+    /// when their upstream timer overflows, and `TI0`-clocked `T0` only fires at KGE
+    /// HBlank boundaries, so this bound is guaranteed never to be late.
+    #[inline]
+    pub fn cycles_until_timer_event(&self) -> u32 {
+        let trun = self.trun & 0x0F;
+        if trun == 0 {
+            return u32::MAX;
+        }
+        let mut best = u32::MAX;
+        let check = |best: &mut u32, idx: usize, period: u32| {
+            let rem = self.treg[idx].wrapping_sub(self.tcnt[idx]);
+            let ticks = if rem == 0 { 256u32 } else { u32::from(rem) };
+            let first = period - (self.prescaler & (period - 1));
+            let cyc = first + (ticks - 1) * period;
+            if cyc < *best {
+                *best = cyc;
+            }
+        };
+        if (trun & 0x01) != 0 {
+            match self.t01mod & 0x03 {
+                1 => check(&mut best, 0, 128),
+                2 => check(&mut best, 0, 512),
+                3 => check(&mut best, 0, 2048),
+                _ => {}
+            }
+        }
+        if (trun & 0x02) != 0 {
+            match (self.t01mod >> 2) & 0x03 {
+                1 => check(&mut best, 1, 128),
+                2 => check(&mut best, 1, 2048),
+                3 => check(&mut best, 1, 32768),
+                _ => {}
+            }
+        }
+        if (trun & 0x04) != 0 {
+            match self.t23mod & 0x03 {
+                1 => check(&mut best, 2, 128),
+                2 => check(&mut best, 2, 512),
+                3 => check(&mut best, 2, 2048),
+                _ => {}
+            }
+        }
+        if (trun & 0x08) != 0 {
+            match (self.t23mod >> 2) & 0x03 {
+                1 => check(&mut best, 3, 128),
+                2 => check(&mut best, 3, 2048),
+                3 => check(&mut best, 3, 32768),
+                _ => {}
+            }
+        }
+        best
     }
 
     /// Inspect the highest-priority pending interrupt above or equal to `min_level` (`iff`).
     /// Returns `(source, priority_level)` if one is ready.
     #[inline]
     pub fn highest_pending_irq(&self, min_level: u8) -> Option<(IrqSource, u8)> {
-        if min_level >= 7 || !self.has_pending_irq() {
+        if min_level >= 7
+            || self.max_pending_irq_level == 0
+            || self.max_pending_irq_level < min_level
+        {
             return None;
         }
         self.highest_pending_irq_slow(min_level)
@@ -751,5 +835,59 @@ mod tests {
             rtc.tick_frame();
         }
         assert_eq!(rtc.read_reg(0x96), 0x01);
+    }
+
+    #[test]
+    fn cycles_until_timer_event_is_never_late_across_random_states() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || -> u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u32
+        };
+        for _ in 0..500 {
+            let mut p = Peripherals::new();
+            p.trun = (next() & 0x0F) as u8;
+            p.t01mod = (next() & 0x0F) as u8;
+            p.t23mod = (next() & 0x0F) as u8;
+            for i in 0..4 {
+                p.treg[i] = (next() & 0x0F) as u8; // keep periods short for exact stepping
+                p.tcnt[i] = (next() & 0x0F) as u8;
+            }
+            p.prescaler = next() & 0x7FFF;
+            // Enable all timer IRQs so any overflow is immediately observable.
+            p.inte = [0; 12];
+            p.inte[3] = 0x33;
+            p.inte[4] = 0x33;
+            p.refresh_caches();
+
+            let predicted = p.cycles_until_timer_event();
+            if predicted == u32::MAX {
+                for _ in 0..2048 {
+                    let t3 = p.tick_timers(1);
+                    assert!(!t3 && !p.has_pending_irq(), "timer fired when u32::MAX predicted");
+                }
+            } else {
+                // Step up to predicted - 1: nothing may fire.
+                let mut check_p = p.clone();
+                let mut left = predicted - 1;
+                while left > 0 {
+                    let step = left.min(64);
+                    let t3 = check_p.tick_timers(step);
+                    assert!(
+                        !t3 && !check_p.has_pending_irq(),
+                        "timer fired before predicted={predicted}"
+                    );
+                    left -= step;
+                }
+                // One more cycle MUST fire a timer overflow IRQ.
+                let _ = check_p.tick_timers(1);
+                assert!(
+                    check_p.has_pending_irq(),
+                    "predicted={predicted} did not trigger timer overflow"
+                );
+            }
+        }
     }
 }

@@ -54,8 +54,11 @@ impl Stateful for Kge {
                 *px &= 0x0FFF;
             }
         }
-        if io.loading() && self.scanline >= SCANLINES_PER_FRAME {
-            io.fail("invalid KGE scanline in savestate");
+        if io.loading() {
+            self.invalidate_sprite_cache();
+            if self.scanline >= SCANLINES_PER_FRAME {
+                io.fail("invalid KGE scanline in savestate");
+            }
         }
     }
 }

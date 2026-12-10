@@ -199,6 +199,12 @@ impl FlashChip {
         self.data.is_empty()
     }
 
+    /// Direct read slice when the chip is not in `AutoSelect` mode (empty otherwise).
+    #[inline(always)]
+    pub fn fast_rom_slice(&self) -> &[u8] {
+        if self.state != FlashState::AutoSelect { &self.data } else { &[] }
+    }
+
     /// Read a byte from this Flash chip at chip-relative `offset`.
     #[inline]
     pub fn read8(&self, offset: usize) -> u8 {

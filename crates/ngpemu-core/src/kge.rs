@@ -73,6 +73,49 @@ impl MonoPalette {
             }
         }
     }
+
+    /// Precomputed 8-shade lookup table (`0..=7`) for fast K1GE scanline rendering.
+    #[inline]
+    pub const fn shade_lut(self) -> [u16; 8] {
+        [
+            self.shade_to_bgr12(0),
+            self.shade_to_bgr12(1),
+            self.shade_to_bgr12(2),
+            self.shade_to_bgr12(3),
+            self.shade_to_bgr12(4),
+            self.shade_to_bgr12(5),
+            self.shade_to_bgr12(6),
+            self.shade_to_bgr12(7),
+        ]
+    }
+}
+
+/// Precomputed 12-bit `0x0BGR` to 32-bit `RGBA8888` lookup table.
+const BGR12_TO_RGBA: [[u8; 4]; 4096] = {
+    let mut table = [[0u8; 4]; 4096];
+    let mut c = 0usize;
+    while c < 4096 {
+        let r = (c & 0x0F) as u8;
+        let g = ((c >> 4) & 0x0F) as u8;
+        let b = ((c >> 8) & 0x0F) as u8;
+        table[c] = [(r << 4) | r, (g << 4) | g, (b << 4) | b, 0xFF];
+        c += 1;
+    }
+    table
+};
+
+/// Pre-resolved OAM sprite entry rebuilt lazily whenever OAM or sprite scroll
+/// registers (`$8020`, `$8021`, `$8800..$88FF`, `$8C00..$8C3F`) change.
+#[derive(Clone, Copy, Debug, Default)]
+struct CachedSprite {
+    draw_x: u8,
+    draw_y: u8,
+    sp_prio: u8,
+    hflip: bool,
+    vflip: bool,
+    tile_id: u16,
+    k2_pal_off: u16,
+    k1_pal_off: u16,
 }
 
 /// Convert a 12-bit K2GE color (`0x0BGR`, 4 bits per channel) into `(R, G, B)` 8-bit.
@@ -103,6 +146,12 @@ pub struct Kge {
     pub char_over: bool,
     /// Rendered 12-bit RGB framebuffer (`160 × 152` `0x0BGR` values).
     pub framebuffer: Vec<u16>,
+    /// True when cached sprite coordinates/bitmasks must be rebuilt before rendering.
+    sprites_dirty: bool,
+    /// Pre-resolved OAM entries (`0..64`).
+    cached_sprites: [CachedSprite; 64],
+    /// Per-scanline 64-bit bitmask of visible sprites overlapping scanline `y`.
+    scanline_sprite_mask: [u64; SCREEN_HEIGHT],
 }
 
 /// Events signaled by `Kge::tick` at scanline boundaries.
@@ -130,6 +179,9 @@ impl Kge {
             in_vblank: false,
             char_over: false,
             framebuffer: vec![0x0FFF; SCREEN_WIDTH * SCREEN_HEIGHT],
+            sprites_dirty: true,
+            cached_sprites: [CachedSprite::default(); 64],
+            scanline_sprite_mask: [0u64; SCREEN_HEIGHT],
         };
         kge.reset_registers();
         kge
@@ -167,17 +219,80 @@ impl Kge {
         self.in_vblank = false;
         self.char_over = false;
         self.framebuffer.fill(0x0FFF);
+        self.sprites_dirty = true;
+    }
+
+    /// Mark cached sprite positions and per-scanline visibility masks dirty
+    /// (called after loading a savestate).
+    #[inline]
+    pub fn invalidate_sprite_cache(&mut self) {
+        self.sprites_dirty = true;
+    }
+
+    #[cold]
+    fn rebuild_sprite_cache(&mut self) {
+        self.sprites_dirty = false;
+        self.scanline_sprite_mask.fill(0);
+        let vram: &[u8; 0x4000] = self.vram.as_slice().try_into().expect("KGE VRAM is 16 KiB");
+        let po_x = vram[0x0020];
+        let po_y = vram[0x0021];
+        let mut chain_x = 0u8;
+        let mut chain_y = 0u8;
+
+        for i in 0..64usize {
+            let base = 0x0800 + i * 4;
+            let tile_lo = vram[base];
+            let attr = vram[base + 1];
+            let raw_x = vram[base + 2];
+            let raw_y = vram[base + 3];
+
+            let h_chain = (attr & 0x04) != 0;
+            let v_chain = (attr & 0x02) != 0;
+            let sx = if h_chain { chain_x.wrapping_add(raw_x) } else { raw_x };
+            let sy = if v_chain { chain_y.wrapping_add(raw_y) } else { raw_y };
+            chain_x = sx;
+            chain_y = sy;
+
+            let prio_bits = (attr >> 3) & 0x03;
+            if prio_bits == 0 {
+                continue;
+            }
+            let sp_prio = match prio_bits {
+                1 => 1u8,
+                2 => 3u8,
+                _ => 5u8,
+            };
+            let draw_x = sx.wrapping_add(po_x);
+            let draw_y = sy.wrapping_add(po_y);
+            let tile_id = u16::from(tile_lo) | (u16::from(attr & 0x01) << 8);
+            let k2_pal_off = 0x0200 + u16::from(vram[0x0C00 + i] & 0x0F) * 8;
+            let k1_pal_off = 0x0100 + u16::from((attr >> 5) & 0x01) * 4;
+
+            self.cached_sprites[i] = CachedSprite {
+                draw_x,
+                draw_y,
+                sp_prio,
+                hflip: (attr & 0x80) != 0,
+                vflip: (attr & 0x40) != 0,
+                tile_id,
+                k2_pal_off,
+                k1_pal_off,
+            };
+
+            let bit = 1u64 << i;
+            for dy in 0..8u8 {
+                let y = usize::from(draw_y.wrapping_add(dy));
+                if y < SCREEN_HEIGHT {
+                    self.scanline_sprite_mask[y] |= bit;
+                }
+            }
+        }
     }
 
     #[inline]
     fn write_vram16(&mut self, offset: usize, val: u16) {
         self.vram[offset] = val as u8;
         self.vram[offset + 1] = (val >> 8) as u8;
-    }
-
-    #[inline]
-    fn read_vram16(&self, offset: usize) -> u16 {
-        u16::from_le_bytes([self.vram[offset], self.vram[offset + 1]])
     }
 
     /// True if currently operating in K2GE 12-bit color mode.
@@ -229,6 +344,9 @@ impl Kge {
             }
             _ => {
                 self.vram[off] = val;
+                if matches!(off, 0x0020 | 0x0021 | 0x0800..=0x08FF | 0x0C00..=0x0C3F) {
+                    self.sprites_dirty = true;
+                }
             }
         }
     }
@@ -237,6 +355,15 @@ impl Kge {
     #[inline]
     pub fn tick(&mut self, cycles: u32) -> KgeEvents {
         self.line_cycles += cycles;
+        if self.line_cycles < CYCLES_PER_SCANLINE {
+            return KgeEvents::default();
+        }
+        self.tick_slow()
+    }
+
+    /// Process any scanline boundary crossed after `line_cycles` was incremented directly.
+    #[inline]
+    pub fn check_scanline(&mut self) -> KgeEvents {
         if self.line_cycles < CYCLES_PER_SCANLINE {
             return KgeEvents::default();
         }
@@ -273,21 +400,27 @@ impl Kge {
 
     /// Render a single visible scanline `y` (`0..152`) into `self.framebuffer`.
     pub fn render_scanline(&mut self, y: usize) {
-        let color_mode = self.is_color_mode();
+        if self.sprites_dirty {
+            self.rebuild_sprite_cache();
+        }
+        let vram: &[u8; 0x4000] = self.vram.as_slice().try_into().expect("KGE VRAM is 16 KiB");
+        let color_mode = self.is_color_hw && (vram[0x07E2] & 0x80) == 0;
+        let mono_lut = self.mono_palette.shade_lut();
         let row_start = y * SCREEN_WIDTH;
 
-        let win_x = usize::from(self.vram[0x0002]);
-        let win_y = usize::from(self.vram[0x0003]);
-        let win_w = usize::from(self.vram[0x0004]);
-        let win_h = usize::from(self.vram[0x0005]);
-        let ctrl_2d = self.vram[0x0012];
+        let win_x = usize::from(vram[0x0002]);
+        let win_y = usize::from(vram[0x0003]);
+        let win_w = usize::from(vram[0x0004]);
+        let win_h = usize::from(vram[0x0005]);
+        let ctrl_2d = vram[0x0012];
         let invert = (ctrl_2d & 0x80) != 0;
         let oow_idx = usize::from(ctrl_2d & 0x07);
 
         let oow_color = if color_mode {
-            self.read_vram16(0x03F0 + oow_idx * 2) & 0x0FFF
+            let o = 0x03F0 + oow_idx * 2;
+            u16::from_le_bytes([vram[o], vram[o + 1]]) & 0x0FFF
         } else {
-            self.mono_palette.shade_to_bgr12(oow_idx as u8)
+            mono_lut[oow_idx]
         };
 
         // Out-of-window vertically? Fill entire line with OOWC.
@@ -299,20 +432,16 @@ impl Kge {
 
         // Background color inside window.
         let bg_color = if color_mode {
-            let bgc = self.vram[0x0118];
+            let bgc = vram[0x0118];
             if (bgc & 0xC0) == 0x80 {
-                let idx = usize::from(bgc & 0x07);
-                self.read_vram16(0x03E0 + idx * 2) & 0x0FFF
+                let o = 0x03E0 + usize::from(bgc & 0x07) * 2;
+                u16::from_le_bytes([vram[o], vram[o + 1]]) & 0x0FFF
             } else {
                 0x0FFF
             }
         } else {
-            let bgc = self.vram[0x0100];
-            if (bgc & 0xC0) == 0x80 {
-                self.mono_palette.shade_to_bgr12(bgc & 0x07)
-            } else {
-                self.mono_palette.shade_to_bgr12(0)
-            }
+            let bgc = vram[0x0100];
+            if (bgc & 0xC0) == 0x80 { mono_lut[usize::from(bgc & 0x07)] } else { mono_lut[0] }
         };
 
         // Depth priority buffer per pixel:
@@ -321,11 +450,11 @@ impl Kge {
         let mut line_col = [bg_color; SCREEN_WIDTH];
         let mut line_prio = [0u8; SCREEN_WIDTH];
 
-        let plane2_front = (self.vram[0x0030] & 0x80) != 0;
-        let s1_x = usize::from(self.vram[0x0032]);
-        let s1_y = usize::from(self.vram[0x0033]);
-        let s2_x = usize::from(self.vram[0x0034]);
-        let s2_y = usize::from(self.vram[0x0035]);
+        let plane2_front = (vram[0x0030] & 0x80) != 0;
+        let s1_x = usize::from(vram[0x0032]);
+        let s1_y = usize::from(vram[0x0033]);
+        let s2_x = usize::from(vram[0x0034]);
+        let s2_y = usize::from(vram[0x0035]);
 
         // Draw back scroll plane (priority 2) then front scroll plane (priority 4).
         let (back_plane, front_plane) =
@@ -337,7 +466,7 @@ impl Kge {
                 (0x1800usize, s2_x, s2_y, 0x0300usize, 0x0110usize)
             };
             let py = (y + sy) & 0xFF;
-            let ty = py >> 3;
+            let ty_row = map_base + ((py >> 3) << 6);
             let fine_y = py & 7;
 
             let mut x = 0usize;
@@ -346,38 +475,52 @@ impl Kge {
                 let tx = px >> 3;
                 let start_fine = px & 7;
                 let count = (8 - start_fine).min(SCREEN_WIDTH - x);
-                let entry_off = map_base + ((ty << 5) | tx) * 2;
-                let lo = self.vram[entry_off];
-                let hi = self.vram[entry_off + 1];
+                let entry_off = ty_row + (tx << 1);
+                let lo = vram[entry_off];
+                let hi = vram[entry_off + 1];
                 let tile_id = usize::from(lo) | (usize::from(hi & 0x01) << 8);
-                let hflip = (hi & 0x80) != 0;
                 let vflip = (hi & 0x40) != 0;
                 let row_in_tile = if vflip { 7 - fine_y } else { fine_y };
-                let tile_off = 0x2000 + tile_id * 16 + row_in_tile * 2;
-                let word = u16::from_le_bytes([self.vram[tile_off], self.vram[tile_off + 1]]);
+                let tile_off = 0x2000 + (tile_id << 4) + (row_in_tile << 1);
+                let word = u16::from_le_bytes([vram[tile_off], vram[tile_off + 1]]);
                 if word != 0 {
-                    if color_mode {
-                        let pal_off = k2_pal_base + usize::from((hi >> 1) & 0x0F) * 8;
+                    let pal = if color_mode {
+                        let po = k2_pal_base + (usize::from((hi >> 1) & 0x0F) << 3);
+                        [
+                            0u16,
+                            u16::from_le_bytes([vram[po + 2], vram[po + 3]]) & 0x0FFF,
+                            u16::from_le_bytes([vram[po + 4], vram[po + 5]]) & 0x0FFF,
+                            u16::from_le_bytes([vram[po + 6], vram[po + 7]]) & 0x0FFF,
+                        ]
+                    } else {
+                        let po = k1_pal_base + (usize::from((hi >> 5) & 0x01) << 2);
+                        [
+                            0u16,
+                            mono_lut[usize::from(vram[po + 1] & 7)],
+                            mono_lut[usize::from(vram[po + 2] & 7)],
+                            mono_lut[usize::from(vram[po + 3] & 7)],
+                        ]
+                    };
+                    let hflip = (hi & 0x80) != 0;
+                    if !hflip {
+                        let mut shift = 14 - (start_fine << 1);
                         for k in 0..count {
-                            let fine_x = start_fine + k;
-                            let col_in_tile = if hflip { 7 - fine_x } else { fine_x };
-                            let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
+                            let c_idx = ((word >> shift) & 0x03) as usize;
                             if c_idx != 0 {
-                                line_col[x + k] = self.read_vram16(pal_off + c_idx * 2) & 0x0FFF;
+                                line_col[x + k] = pal[c_idx];
                                 line_prio[x + k] = prio;
                             }
+                            shift = shift.wrapping_sub(2);
                         }
                     } else {
-                        let pal_off = k1_pal_base + usize::from((hi >> 5) & 0x01) * 4;
+                        let mut shift = start_fine << 1;
                         for k in 0..count {
-                            let fine_x = start_fine + k;
-                            let col_in_tile = if hflip { 7 - fine_x } else { fine_x };
-                            let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
+                            let c_idx = ((word >> shift) & 0x03) as usize;
                             if c_idx != 0 {
-                                let shade = self.vram[pal_off + c_idx];
-                                line_col[x + k] = self.mono_palette.shade_to_bgr12(shade);
+                                line_col[x + k] = pal[c_idx];
                                 line_prio[x + k] = prio;
                             }
+                            shift += 2;
                         }
                     }
                 }
@@ -385,81 +528,93 @@ impl Kge {
             }
         }
 
-        // Draw 64 sprites (lower sprite index wins over higher sprite index).
-        // Resolve H/V chained positions forward from sprite 0..63, then composite.
-        let po_x = self.vram[0x0020];
-        let po_y = self.vram[0x0021];
-        let mut chain_x = 0u8;
-        let mut chain_y = 0u8;
-        let mut sprite_drawn = [false; SCREEN_WIDTH];
-
-        for i in 0..64usize {
-            let base = 0x0800 + i * 4;
-            let tile_lo = self.vram[base];
-            let attr = self.vram[base + 1];
-            let raw_x = self.vram[base + 2];
-            let raw_y = self.vram[base + 3];
-
-            let h_chain = (attr & 0x04) != 0;
-            let v_chain = (attr & 0x02) != 0;
-            let sx = if h_chain { chain_x.wrapping_add(raw_x) } else { raw_x };
-            let sy = if v_chain { chain_y.wrapping_add(raw_y) } else { raw_y };
-            chain_x = sx;
-            chain_y = sy;
-
-            let prio_bits = (attr >> 3) & 0x03;
-            if prio_bits == 0 {
-                continue; // hidden sprite
-            }
-            let sp_prio = match prio_bits {
-                1 => 1u8, // behind both scroll planes
-                2 => 3u8, // between back and front scroll planes
-                3 => 5u8, // in front of both scroll planes
-                _ => continue,
-            };
-
-            let draw_y = sy.wrapping_add(po_y);
-            let dy = (y as u8).wrapping_sub(draw_y);
-            if dy >= 8 {
-                continue;
-            }
-
-            let tile_id = usize::from(tile_lo) | (usize::from(attr & 0x01) << 8);
-            let hflip = (attr & 0x80) != 0;
-            let vflip = (attr & 0x40) != 0;
-            let row_in_tile = if vflip { 7 - usize::from(dy) } else { usize::from(dy) };
-            let tile_off = 0x2000 + tile_id * 16 + row_in_tile * 2;
-            let word = u16::from_le_bytes([self.vram[tile_off], self.vram[tile_off + 1]]);
-            if word == 0 {
-                continue;
-            }
-            let draw_x = sx.wrapping_add(po_x);
-
-            let k2_pal = usize::from(self.vram[0x0C00 + i] & 0x0F);
-            let k1_pal = usize::from((attr >> 5) & 0x01);
-
-            for px in 0..8usize {
-                let screen_x = usize::from(draw_x.wrapping_add(px as u8));
-                if screen_x >= SCREEN_WIDTH || sprite_drawn[screen_x] {
+        // Draw only sprites overlapping scanline `y` (lower sprite index wins).
+        let mut mask = self.scanline_sprite_mask[y];
+        if mask != 0 {
+            let mut sprite_drawn = [false; SCREEN_WIDTH];
+            let y_u8 = y as u8;
+            while mask != 0 {
+                let i = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let sp = self.cached_sprites[i];
+                let dy = usize::from(y_u8.wrapping_sub(sp.draw_y));
+                let row_in_tile = if sp.vflip { 7 - dy } else { dy };
+                let tile_off = 0x2000 + (usize::from(sp.tile_id) << 4) + (row_in_tile << 1);
+                let word = u16::from_le_bytes([vram[tile_off], vram[tile_off + 1]]);
+                if word == 0 {
                     continue;
                 }
-                let col_in_tile = if hflip { 7 - px } else { px };
-                let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
-                if c_idx == 0 {
-                    continue;
-                }
-                // Lower-indexed opaque sprite pixels claim the pixel regardless of
-                // scroll priority (per K1GE/K2GE sprite precedence).
-                sprite_drawn[screen_x] = true;
-                if sp_prio > line_prio[screen_x] {
-                    let c = if color_mode {
-                        self.read_vram16(0x0200 + k2_pal * 8 + c_idx * 2) & 0x0FFF
+                let pal = if color_mode {
+                    let po = usize::from(sp.k2_pal_off);
+                    [
+                        0u16,
+                        u16::from_le_bytes([vram[po + 2], vram[po + 3]]) & 0x0FFF,
+                        u16::from_le_bytes([vram[po + 4], vram[po + 5]]) & 0x0FFF,
+                        u16::from_le_bytes([vram[po + 6], vram[po + 7]]) & 0x0FFF,
+                    ]
+                } else {
+                    let po = usize::from(sp.k1_pal_off);
+                    [
+                        0u16,
+                        mono_lut[usize::from(vram[po + 1] & 7)],
+                        mono_lut[usize::from(vram[po + 2] & 7)],
+                        mono_lut[usize::from(vram[po + 3] & 7)],
+                    ]
+                };
+                let sp_prio = sp.sp_prio;
+                let draw_x = sp.draw_x;
+                if usize::from(draw_x) <= SCREEN_WIDTH - 8 {
+                    let sx0 = usize::from(draw_x);
+                    if !sp.hflip {
+                        let mut shift = 14usize;
+                        for px in 0..8usize {
+                            let c_idx = ((word >> shift) & 0x03) as usize;
+                            shift = shift.wrapping_sub(2);
+                            if c_idx != 0 {
+                                let screen_x = sx0 + px;
+                                if !sprite_drawn[screen_x] {
+                                    sprite_drawn[screen_x] = true;
+                                    if sp_prio > line_prio[screen_x] {
+                                        line_col[screen_x] = pal[c_idx];
+                                        line_prio[screen_x] = sp_prio;
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        let shade = self.vram[0x0100 + k1_pal * 4 + c_idx];
-                        self.mono_palette.shade_to_bgr12(shade)
-                    };
-                    line_col[screen_x] = c;
-                    line_prio[screen_x] = sp_prio;
+                        let mut shift = 0usize;
+                        for px in 0..8usize {
+                            let c_idx = ((word >> shift) & 0x03) as usize;
+                            shift += 2;
+                            if c_idx != 0 {
+                                let screen_x = sx0 + px;
+                                if !sprite_drawn[screen_x] {
+                                    sprite_drawn[screen_x] = true;
+                                    if sp_prio > line_prio[screen_x] {
+                                        line_col[screen_x] = pal[c_idx];
+                                        line_prio[screen_x] = sp_prio;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for px in 0..8usize {
+                        let screen_x = usize::from(draw_x.wrapping_add(px as u8));
+                        if screen_x >= SCREEN_WIDTH || sprite_drawn[screen_x] {
+                            continue;
+                        }
+                        let col_in_tile = if sp.hflip { 7 - px } else { px };
+                        let c_idx = ((word >> (14 - (col_in_tile << 1))) & 0x03) as usize;
+                        if c_idx == 0 {
+                            continue;
+                        }
+                        sprite_drawn[screen_x] = true;
+                        if sp_prio > line_prio[screen_x] {
+                            line_col[screen_x] = pal[c_idx];
+                            line_prio[screen_x] = sp_prio;
+                        }
+                    }
                 }
             }
         }
@@ -480,11 +635,7 @@ impl Kge {
     /// Write the current `160 × 152` framebuffer as packed RGBA8888 into `out`.
     pub fn write_rgba(&self, out: &mut [u8]) {
         for (&bgr, dst) in self.framebuffer.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
-            let [r, g, b] = bgr12_to_rgb8(bgr);
-            dst[0] = r;
-            dst[1] = g;
-            dst[2] = b;
-            dst[3] = 0xFF;
+            *dst = BGR12_TO_RGBA[usize::from(bgr & 0x0FFF)];
         }
     }
 

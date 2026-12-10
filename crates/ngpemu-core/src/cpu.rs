@@ -434,56 +434,85 @@ impl Tlcs900h {
     }
 
     /// Read a short 3-bit register (`0..=7`) of width `size`.
-    #[inline]
+    #[inline(always)]
     pub fn read_reg_short(&self, r: u8, size: OpSize) -> u32 {
-        let ext = match size {
-            OpSize::Byte => Self::short_r8_to_ext(r),
-            OpSize::Word | OpSize::Long => Self::short_r16_to_ext(r),
-        };
-        self.read_reg_ext(ext, size)
+        let r = (r & 7) as usize;
+        match size {
+            OpSize::Byte => {
+                let shift = ((r & 1) ^ 1) << 3;
+                (self.banks[self.rfp()][r >> 1] >> shift) & 0xFF
+            }
+            OpSize::Word => {
+                let v = if r < 4 { self.banks[self.rfp()][r] } else { self.dedicated[r - 4] };
+                v & 0xFFFF
+            }
+            OpSize::Long => {
+                if r < 4 {
+                    self.banks[self.rfp()][r]
+                } else {
+                    self.dedicated[r - 4]
+                }
+            }
+        }
     }
 
     /// Write a short 3-bit register (`0..=7`) of width `size`.
-    #[inline]
+    #[inline(always)]
     pub fn write_reg_short(&mut self, r: u8, size: OpSize, val: u32) {
-        let ext = match size {
-            OpSize::Byte => Self::short_r8_to_ext(r),
-            OpSize::Word | OpSize::Long => Self::short_r16_to_ext(r),
-        };
-        self.write_reg_ext(ext, size, val);
+        let r = (r & 7) as usize;
+        let bank = self.rfp();
+        match size {
+            OpSize::Byte => {
+                let shift = ((r & 1) ^ 1) << 3;
+                let slot = &mut self.banks[bank][r >> 1];
+                *slot = (*slot & !(0xFF << shift)) | ((val & 0xFF) << shift);
+            }
+            OpSize::Word => {
+                let slot =
+                    if r < 4 { &mut self.banks[bank][r] } else { &mut self.dedicated[r - 4] };
+                *slot = (*slot & 0xFFFF_0000) | (val & 0xFFFF);
+            }
+            OpSize::Long => {
+                if r < 4 {
+                    self.banks[bank][r] = val;
+                } else {
+                    self.dedicated[r - 4] = val;
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
     // Bus fetch / stack helpers
     // -----------------------------------------------------------------------
 
-    #[inline]
+    #[inline(always)]
     fn fetch8<B: Bus>(&mut self, bus: &mut B) -> u8 {
         let v = bus.read8(self.pc);
         self.pc = self.pc.wrapping_add(1) & ADDR_MASK;
         v
     }
 
-    #[inline]
+    #[inline(always)]
     fn fetch16<B: Bus>(&mut self, bus: &mut B) -> u16 {
-        let lo = u16::from(self.fetch8(bus));
-        let hi = u16::from(self.fetch8(bus));
-        lo | (hi << 8)
+        let v = bus.read16(self.pc);
+        self.pc = self.pc.wrapping_add(2) & ADDR_MASK;
+        v
     }
 
-    #[inline]
+    #[inline(always)]
     fn fetch24<B: Bus>(&mut self, bus: &mut B) -> u32 {
-        let b0 = u32::from(self.fetch8(bus));
-        let b1 = u32::from(self.fetch8(bus));
-        let b2 = u32::from(self.fetch8(bus));
-        b0 | (b1 << 8) | (b2 << 16)
+        let lo = u32::from(bus.read16(self.pc));
+        let hi = u32::from(bus.read8(self.pc.wrapping_add(2)));
+        self.pc = self.pc.wrapping_add(3) & ADDR_MASK;
+        lo | (hi << 16)
     }
 
-    #[inline]
+    #[inline(always)]
     fn fetch32<B: Bus>(&mut self, bus: &mut B) -> u32 {
-        let lo = u32::from(self.fetch16(bus));
-        let hi = u32::from(self.fetch16(bus));
-        lo | (hi << 16)
+        let v = bus.read32(self.pc);
+        self.pc = self.pc.wrapping_add(4) & ADDR_MASK;
+        v
     }
 
     #[inline]

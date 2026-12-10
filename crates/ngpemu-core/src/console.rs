@@ -57,6 +57,11 @@ pub struct Hardware {
     /// Master-clock cycles accumulated for lazy Z80/T6W28 catch-up.
     /// Flushed before any shared-RAM / audio-SFR / INT5 / TO3 / scanline / savestate boundary.
     pub pending_audio_cycles: u32,
+    /// Master-clock cycles accumulated inside the current event-driven CPU batch
+    /// that have not yet been applied to `periph.tick_timers`.
+    batch_timer_cycles: u32,
+    /// Set by SFR/BIOS/audio side effects that require ending the current CPU batch early.
+    batch_break: bool,
 }
 
 impl Hardware {
@@ -72,6 +77,7 @@ impl Hardware {
         self.audio.tick(c);
         if self.audio.take_main_irq() {
             self.periph.request_irq(IrqSource::Sound);
+            self.batch_break = true;
             true
         } else {
             false
@@ -127,7 +133,23 @@ impl Hardware {
         match a {
             0x0000_8000..=0x0000_BFFF => self.kge.write8((a - 0x8000) as usize, val),
             0x0000_0000..=0x0000_00FF => {
-                match a & 0xFF {
+                let sfr = a & 0xFF;
+                match sfr {
+                    0x20 | 0x22 | 0x23 | 0x24 | 0x26 | 0x27 | 0x28 => {
+                        if self.batch_timer_cycles != 0 {
+                            let tc = self.batch_timer_cycles;
+                            self.batch_timer_cycles = 0;
+                            let _ = self.periph.tick_timers(tc);
+                        }
+                        self.batch_break = true;
+                    }
+                    0x71 => {
+                        self.flush_audio();
+                        self.batch_break = true;
+                    }
+                    0x70 | 0x72..=0x7B | 0x80 => {
+                        self.batch_break = true;
+                    }
                     0xA2 => {
                         self.flush_audio();
                         self.audio.dac_right = val;
@@ -201,18 +223,10 @@ impl Hardware {
             }
         }
     }
-}
-
-impl Bus for Hardware {
-    #[inline]
-    fn read8(&mut self, addr: u32) -> u8 {
-        let a = addr & ADDR_MASK;
-        if (0x0020_0000..=0x003F_FFFF).contains(&a) {
-            return self.cart.read_cs0(a - 0x0020_0000);
-        }
-        if (0x0000_4000..=0x0000_6FFF).contains(&a) {
-            return self.ram[(a - 0x4000) as usize];
-        }
+    /// Slow-path bus read for KGE, SFRs, Z80 shared RAM, CS1, BIOS, and unmapped regions.
+    #[cold]
+    #[inline(never)]
+    fn read8_bus_slow(&mut self, a: u32) -> u8 {
         if (0x0000_7000..=0x0000_7FFF).contains(&a)
             || (a <= 0x00FF && matches!(a & 0xFF, 0x71 | 0xA2 | 0xA3 | 0xB8 | 0xB9 | 0xBC))
         {
@@ -221,75 +235,117 @@ impl Bus for Hardware {
         Hardware::read8(self, a)
     }
 
-    #[inline]
-    fn read16(&mut self, addr: u32) -> u16 {
-        let a = addr & ADDR_MASK;
-        if (0x0020_0000..=0x003F_FFFE).contains(&a)
-            && let Some(v) = self.cart.read_cs0_u16_fast(a - 0x0020_0000)
-        {
-            return v;
-        }
-        if (0x0000_4000..=0x0000_6FFE).contains(&a) {
-            let off = (a - 0x4000) as usize;
-            return u16::from_le_bytes([self.ram[off], self.ram[off + 1]]);
-        }
+    #[cold]
+    #[inline(never)]
+    fn read16_bus_slow(&mut self, a: u32) -> u16 {
         let lo = u16::from(Bus::read8(self, a));
         let hi = u16::from(Bus::read8(self, a.wrapping_add(1)));
         lo | (hi << 8)
     }
 
-    #[inline]
-    fn read32(&mut self, addr: u32) -> u32 {
-        let a = addr & ADDR_MASK;
-        if (0x0020_0000..=0x003F_FFFC).contains(&a)
-            && let Some(v) = self.cart.read_cs0_u32_fast(a - 0x0020_0000)
-        {
-            return v;
-        }
-        if (0x0000_4000..=0x0000_6FFC).contains(&a) {
-            let off = (a - 0x4000) as usize;
-            return u32::from_le_bytes([
-                self.ram[off],
-                self.ram[off + 1],
-                self.ram[off + 2],
-                self.ram[off + 3],
-            ]);
-        }
-        let lo = u32::from(self.read16(a));
-        let hi = u32::from(self.read16(a.wrapping_add(2)));
+    #[cold]
+    #[inline(never)]
+    fn read32_bus_slow(&mut self, a: u32) -> u32 {
+        let lo = u32::from(Bus::read16(self, a));
+        let hi = u32::from(Bus::read16(self, a.wrapping_add(2)));
         lo | (hi << 16)
     }
 
-    #[inline]
-    fn write8(&mut self, addr: u32, val: u8) {
-        Hardware::write8(self, addr, val);
+    #[cold]
+    #[inline(never)]
+    fn write8_bus_slow(&mut self, a: u32, val: u8) {
+        Hardware::write8(self, a, val);
     }
 
-    #[inline]
-    fn write16(&mut self, addr: u32, val: u16) {
-        let a = addr & ADDR_MASK;
-        if (0x0000_4000..=0x0000_6FFE).contains(&a) {
-            let off = (a - 0x4000) as usize;
-            let b = val.to_le_bytes();
-            self.ram[off] = b[0];
-            self.ram[off + 1] = b[1];
-            return;
-        }
+    #[cold]
+    #[inline(never)]
+    fn write16_bus_slow(&mut self, a: u32, val: u16) {
         Hardware::write8(self, a, val as u8);
         Hardware::write8(self, a.wrapping_add(1), (val >> 8) as u8);
     }
 
-    #[inline]
-    fn write32(&mut self, addr: u32, val: u32) {
+    #[cold]
+    #[inline(never)]
+    fn write32_bus_slow(&mut self, a: u32, val: u32) {
+        Bus::write16(self, a, val as u16);
+        Bus::write16(self, a.wrapping_add(2), (val >> 16) as u16);
+    }
+}
+
+impl Bus for Hardware {
+    #[inline(always)]
+    fn read8(&mut self, addr: u32) -> u8 {
         let a = addr & ADDR_MASK;
-        if (0x0000_4000..=0x0000_6FFC).contains(&a) {
-            let off = (a - 0x4000) as usize;
-            let b = val.to_le_bytes();
-            self.ram[off..off + 4].copy_from_slice(&b);
+        let rom_off = a.wrapping_sub(0x0020_0000) as usize;
+        if let Some(&b) = self.cart.cs0.fast_rom_slice().get(rom_off) {
+            return b;
+        }
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(&b) = self.ram.get(ram_off) {
+            return b;
+        }
+        self.read8_bus_slow(a)
+    }
+
+    #[inline(always)]
+    fn read16(&mut self, addr: u32) -> u16 {
+        let a = addr & ADDR_MASK;
+        let rom_off = a.wrapping_sub(0x0020_0000) as usize;
+        if let Some(slice) = self.cart.cs0.fast_rom_slice().get(rom_off..rom_off.wrapping_add(2)) {
+            return u16::from_le_bytes([slice[0], slice[1]]);
+        }
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(slice) = self.ram.get(ram_off..ram_off.wrapping_add(2)) {
+            return u16::from_le_bytes([slice[0], slice[1]]);
+        }
+        self.read16_bus_slow(a)
+    }
+
+    #[inline(always)]
+    fn read32(&mut self, addr: u32) -> u32 {
+        let a = addr & ADDR_MASK;
+        let rom_off = a.wrapping_sub(0x0020_0000) as usize;
+        if let Some(slice) = self.cart.cs0.fast_rom_slice().get(rom_off..rom_off.wrapping_add(4)) {
+            return u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+        }
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(slice) = self.ram.get(ram_off..ram_off.wrapping_add(4)) {
+            return u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+        }
+        self.read32_bus_slow(a)
+    }
+
+    #[inline(always)]
+    fn write8(&mut self, addr: u32, val: u8) {
+        let a = addr & ADDR_MASK;
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(slot) = self.ram.get_mut(ram_off) {
+            *slot = val;
             return;
         }
-        self.write16(a, val as u16);
-        self.write16(a.wrapping_add(2), (val >> 16) as u16);
+        self.write8_bus_slow(a, val);
+    }
+
+    #[inline(always)]
+    fn write16(&mut self, addr: u32, val: u16) {
+        let a = addr & ADDR_MASK;
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(slice) = self.ram.get_mut(ram_off..ram_off.wrapping_add(2)) {
+            slice.copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        self.write16_bus_slow(a, val);
+    }
+
+    #[inline(always)]
+    fn write32(&mut self, addr: u32, val: u32) {
+        let a = addr & ADDR_MASK;
+        let ram_off = a.wrapping_sub(0x0000_4000) as usize;
+        if let Some(slice) = self.ram.get_mut(ram_off..ram_off.wrapping_add(4)) {
+            slice.copy_from_slice(&val.to_le_bytes());
+            return;
+        }
+        self.write32_bus_slow(a, val);
     }
 
     #[inline]
@@ -318,6 +374,7 @@ impl Bus for Hardware {
                 &mut self.periph,
                 &mut self.cart,
             );
+            self.batch_break = true;
             return true;
         }
         false
@@ -340,6 +397,7 @@ impl Bus for Hardware {
             );
             // Return to caller just as a `CALL ($FFFE00 + idx*4)` expects.
             cpu.pc = cpu.pop32(self) & ADDR_MASK;
+            self.batch_break = true;
             return Some(24);
         }
 
@@ -421,6 +479,8 @@ impl NeoGeoPocket {
             language,
             power_on,
             pending_audio_cycles: 0,
+            batch_timer_cycles: 0,
+            batch_break: false,
         };
         let rom_sha1 = sha1_hex(rom);
         let mut ngp = Self { cpu: Tlcs900h::new(), hw, model, rom_sha1, frames: 0 };
@@ -445,6 +505,8 @@ impl NeoGeoPocket {
         self.hw.ram.fill(self.hw.power_on.ram_fill);
         self.hw.audio = Audio::new();
         self.hw.pending_audio_cycles = 0;
+        self.hw.batch_timer_cycles = 0;
+        self.hw.batch_break = false;
         self.hw.periph = Peripherals::new();
         self.hw.cart.cs0.state = crate::cart::FlashState::ReadArray;
         self.hw.cart.cs1.state = crate::cart::FlashState::ReadArray;
@@ -516,55 +578,65 @@ impl NeoGeoPocket {
         self.hw.periph.input = input;
         self.hw.ram[0x2F82] = input.bits;
         self.hw.audio.clear_buffer();
+        self.hw.batch_timer_cycles = 0;
+        self.hw.batch_break = false;
 
         let mut remaining = CYCLES_PER_FRAME;
         while remaining > 0 {
+            let div = self.hw.periph.clock_divider();
+            let int5_enabled = (self.hw.periph.inte[1] & 0x70) != 0;
+            let to_scanline =
+                crate::kge::CYCLES_PER_SCANLINE.saturating_sub(self.hw.kge.line_cycles);
+            let to_timer = self.hw.periph.cycles_until_timer_event();
+            let budget = remaining.min(to_scanline).min(to_timer);
+
+            if !int5_enabled && !self.hw.periph.has_pending_irq() && budget > 0 {
+                if self.cpu.halted {
+                    // Fast-forward HALT in exact 4*div master-cycle steps up to the next event.
+                    let step_unit = 4u32.saturating_mul(div);
+                    let steps = budget.div_ceil(step_unit);
+                    let total_cpu = steps.saturating_mul(4);
+                    let step = steps.saturating_mul(step_unit).min(remaining);
+                    self.cpu.cycles = self.cpu.cycles.wrapping_add(u64::from(total_cpu));
+                    remaining -= step;
+                    self.hw.pending_audio_cycles += step;
+                    self.hw.kge.line_cycles += step;
+                    self.hw.batch_timer_cycles = step;
+                    self.finish_step_events(false);
+                    continue;
+                }
+
+                if div == 1 {
+                    // Event-driven inner CPU loop: run until scanline/timer/frame boundary
+                    // or an SFR/BIOS/audio event sets `batch_break`.
+                    self.hw.batch_break = false;
+                    let mut elapsed = 0u32;
+                    while elapsed < budget && !self.hw.batch_break {
+                        let c = self.cpu.step(&mut self.hw);
+                        let step = c.min(remaining - elapsed);
+                        elapsed += step;
+                        self.hw.pending_audio_cycles += step;
+                        self.hw.kge.line_cycles += step;
+                        self.hw.batch_timer_cycles += step;
+                        if self.cpu.halted {
+                            break;
+                        }
+                    }
+                    remaining -= elapsed;
+                    self.finish_step_events(false);
+                    continue;
+                }
+            }
+
+            // Exact single-instruction step when clock_div > 1, INT5 is unmasked, or an IRQ is deliverable.
             let cpu_cycles = self.cpu.step(&mut self.hw);
             let master_cycles = cpu_cycles.saturating_mul(self.hw.periph.clock_divider());
             let step = master_cycles.min(remaining);
             remaining -= step;
-
-            // Accumulate master cycles for lazy Z80/T6W28 catch-up.
             self.hw.pending_audio_cycles += step;
-
-            // Advance KGE display processor
-            let ev = self.hw.kge.tick(step);
-            if ev.hblank {
-                let fired = self.hw.periph.pulse_hblank();
-                if fired[0] {
-                    self.try_micro_dma(IrqSource::Timer0);
-                }
-                if fired[1] {
-                    self.try_micro_dma(IrqSource::Timer1);
-                }
-            }
-            if ev.vblank_irq {
-                self.hw.periph.request_irq(IrqSource::VBlank);
-                self.try_micro_dma(IrqSource::VBlank);
-            }
-
-            // Advance prescaled timers (Timer 3 TO3 falling edge drives Z80 /INT)
-            if self.hw.periph.tick_timers(step) {
-                if self.hw.flush_audio() {
-                    self.try_micro_dma(IrqSource::Sound);
-                }
-                self.hw.audio.request_z80_irq();
-            }
-
-            // Catch up Z80/audio at scanline boundaries, or per step if main CPU unmasked INT5.
-            if (ev.hblank
-                || ev.vblank_irq
-                || ev.frame_complete
-                || (self.hw.periph.inte[1] & 0x70) != 0)
-                && self.hw.flush_audio()
-            {
-                self.try_micro_dma(IrqSource::Sound);
-            }
-
-            // Service highest-priority pending unmasked interrupt
-            if self.hw.periph.has_pending_irq() {
-                self.service_interrupts();
-            }
+            self.hw.kge.line_cycles += step;
+            self.hw.batch_timer_cycles = step;
+            self.finish_step_events(true);
         }
 
         if self.hw.flush_audio() {
@@ -573,6 +645,47 @@ impl NeoGeoPocket {
         self.hw.periph.rtc.tick_frame();
         self.hw.cart.flush_save_cache();
         self.frames += 1;
+    }
+
+    /// Commit pending KGE scanline, timer, audio, and interrupt events after a step or batch.
+    #[inline]
+    fn finish_step_events(&mut self, check_int5_enabled: bool) {
+        let ev = self.hw.kge.check_scanline();
+        if ev.hblank {
+            let fired = self.hw.periph.pulse_hblank();
+            if fired[0] {
+                self.try_micro_dma(IrqSource::Timer0);
+            }
+            if fired[1] {
+                self.try_micro_dma(IrqSource::Timer1);
+            }
+        }
+        if ev.vblank_irq {
+            self.hw.periph.request_irq(IrqSource::VBlank);
+            self.try_micro_dma(IrqSource::VBlank);
+        }
+
+        let timer_cycles = self.hw.batch_timer_cycles;
+        self.hw.batch_timer_cycles = 0;
+        if timer_cycles != 0 && self.hw.periph.tick_timers(timer_cycles) {
+            if self.hw.flush_audio() {
+                self.try_micro_dma(IrqSource::Sound);
+            }
+            self.hw.audio.request_z80_irq();
+        }
+
+        if (ev.hblank
+            || ev.vblank_irq
+            || ev.frame_complete
+            || (check_int5_enabled && (self.hw.periph.inte[1] & 0x70) != 0))
+            && self.hw.flush_audio()
+        {
+            self.try_micro_dma(IrqSource::Sound);
+        }
+
+        if self.hw.periph.has_pending_irq() {
+            self.service_interrupts();
+        }
     }
 
     /// Execute one microDMA transfer if any channel is armed for `src`.
@@ -659,6 +772,8 @@ impl NeoGeoPocket {
         let res = state::load(self, bytes);
         if res.is_ok() {
             self.hw.pending_audio_cycles = 0;
+            self.hw.batch_timer_cycles = 0;
+            self.hw.batch_break = false;
         }
         res
     }
