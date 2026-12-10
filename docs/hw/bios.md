@@ -3,7 +3,7 @@
 Real Neo Geo Pocket and Neo Geo Pocket Color consoles run a 64 KiB internal BIOS ROM mapped at
 `$FF0000..=$FFFFFF` that initializes hardware, exposes system variables in `$006F80..=$006FFF`,
 provides an interrupt trampoline table into `$006FB8..=$006FFC`, and implements system calls via
-`$FFFE00..=$FFFE5F` (`SWI 1` / indirect call through the vector table).
+`$FFFE00..=$FFFE6B` (`SWI 1` / indirect call through the vector table).
 
 `ngpemu` requires **no external BIOS file**. No SNK BIOS bytes or disassemblies were used.
 `crates/ngpemu-core/src/bios.rs` synthesizes our own 64 KiB replacement from public hardware
@@ -13,26 +13,29 @@ documentation and observed cartridge behavior.
 
 | Component | Initial value |
 |---|---|
-| CPU registers | `XSP = $006C00`, `SR = $8800` (`SYSM=1, MAX=1, IFF=0, RFP=0`), `PC` = cartridge header `$20001C` |
+| CPU registers | `XSP = $006C00`, `SR = $8800` (`SYSM=1, MAX=1, IFF=0, RFP=0`), `PC` and `XIX` = cartridge header `$20001C` (setting `XIX` to the ROM entry prevents uninitialized `(XIX+)` clears in retail games such as *Puyo Pop* from overwriting the `$0000..$00FF` SFR block) |
 | System RAM (`$006F80..=$006FFF`) | Battery voltage `$6F80 = $03FF`, controller shadow `$6F82 = 0`, user boot `$6F84 = 0`, language `$6F87` (`0` Japanese / `1` English), OS version `$6F91` and color flag `$6F95` (`$00` mono / `$10` color) |
 | User vector table (`$006FB8..=$006FFC`) | All 18 entries initialized to a safe BIOS `RETI` stub (`$FFF200`) |
 | KGE display | Default full-screen window (`160×152`), VBlank IRQ enabled (`$8000 = $80`), `$87E2 = $00` (color) or `$80` (monochrome), original 8×8 ASCII font uploaded to `$A200..$A7FF` |
 | Interrupt controller | `INT4` (VBlank) enabled at priority level `4` |
 
-## Supported BIOS Vectors (`$FFFE00..=$FFFE5F` and `SWI 1`)
+## Supported BIOS Vectors (`$FFFE00..=$FFFE6B` and `SWI 1`)
 
-- `0` (`VECT_SHUTDOWN`): halts the CPU.
-- `1` (`VECT_CLOCKGEARSET`): writes `RB3 & 7` to clock gear register `$0080`.
-- `2` (`VECT_RTCGET`): writes 7 packed BCD RTC bytes to `(XHL3)`.
-- `3` (`VECT_INTLVSET`): sets interrupt priority `RB3` for source `RC3`.
-- `4` (`VECT_SYSFONTSET`): uploads our original 8×8 ASCII font into KGE tile RAM with foreground
+- `0x00` (`VECT_SHUTDOWN`): halts the CPU.
+- `0x01` (`VECT_CLOCKGEARSET`): writes `RB3 & 7` to clock gear register `$0080`.
+- `0x02` (`VECT_RTCGET`): writes 7 packed BCD RTC bytes to `(XHL3)`.
+- `0x03`: reserved / no-op.
+- `0x04` (`VECT_INTLVSET`): sets interrupt priority `RB3` for source `RC3`.
+- `0x05` (`VECT_SYSFONTSET`): uploads our original 8×8 ASCII font into KGE tile RAM with foreground
   `RA3 & 3` and background `(RA3 >> 4) & 3`.
-- `5..=7` (`VECT_FLASHWRITE`, `VECT_FLASHALLERS`, `VECT_FLASHERS`): programs or erases Flash
+- `0x06..=0x08` (`VECT_FLASHWRITE`, `VECT_FLASHALLERS`, `VECT_FLASHERS`): programs or erases Flash
   blocks on CS0/CS1 (`RA3` = chip, `RB3` = block, `RBC3` = 256-byte count, `XHL3` = source,
   `XDE3` = destination offset), returning `RA3 = 0` on success.
-- `8..=10` (`VECT_ALARMSET`, `VECT_ALARMDOWNSET`, `VECT_FLASHPROTECT`): acknowledged (`RA3 = 0`).
-- `11` (`VECT_GEMODESET`): updates K2GE/K1GE mode bit `$87E2` bit 7 from `RA3`.
-- `12..=23` (`VECT_COM*`): stubbed cleanly as no link partner present so cartridges never deadlock.
+- `0x09..=0x0B` (`VECT_ALARMSET`, `VECT_ALARMDOWNSET`, `VECT_FLASHPROTECT`): acknowledged (`RA3 = 0`).
+- `0x0E` (`VECT_GEMODESET`): updates K2GE/K1GE mode bit `$87E2` bit 7 from `RA3`.
+- `0x10..=0x1A` (`VECT_COM*`): stubbed cleanly as no link partner present (`VECT_COMGETDATA`
+  `0x14` and `VECT_COMGETBUFDATA` `0x1A` return `RA3 = 0x01` `COM_BUF_EMPTY`; status calls return
+  `0x00` bytes queued) so cartridges draining the serial receive queue never loop forever.
 
 ## Interrupt Trampolines
 

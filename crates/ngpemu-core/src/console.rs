@@ -649,4 +649,12 @@ mod tests {
         );
         assert_eq!(ngp.cpu.read_r8_ext(0x30), 0x01);
     }
+
+    #[test]
+    fn bios_handoff_initializes_xix_to_cartridge_entry() {
+        let rom = make_bootable_rom();
+        let ngp = NeoGeoPocket::load(&rom).unwrap();
+        assert_eq!(ngp.cpu.pc, 0x0020_0040);
+        assert_eq!(ngp.cpu.read_r32_ext(0xF0), 0x0020_0040);
+    }
 }

@@ -161,6 +161,11 @@ impl Bios {
                 0x0020_0028
             };
         cpu.pc = entry;
+        // Real BIOS handoff jumps to the cartridge entry via index register
+        // rather than leaving XIX at $00000000 (the SFR I/O page). Retail
+        // titles such as Puyo Pop clear tilemap words via (XIX+) before
+        // initializing XIX, which clobbers TRUN/INTE if XIX is left at 0.
+        cpu.write_r32_ext(0xF0, entry);
 
         // Populate system work area in RAM ($006F80..=$006FFF -> ram[0x2F80..0x3000]).
         let sys = 0x2F80usize;
