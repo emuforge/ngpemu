@@ -632,4 +632,21 @@ mod tests {
             ngp.hw.audio.ram[0x0100]
         );
     }
+
+    #[test]
+    fn bios_com_get_data_reports_empty_buffer() {
+        let rom = make_bootable_rom();
+        let mut ngp = NeoGeoPocket::load(&rom).unwrap();
+        // Set RA3 = 0x00, invoke VECT_COMGETDATA (0x14) -> must return COM_BUF_EMPTY (0x01)
+        ngp.cpu.write_r8_ext(0x30, 0x00);
+        ngp.hw.bios.exec_syscall(
+            0x14,
+            &mut ngp.cpu,
+            &mut ngp.hw.ram,
+            &mut ngp.hw.kge,
+            &mut ngp.hw.periph,
+            &mut ngp.hw.cart,
+        );
+        assert_eq!(ngp.cpu.read_r8_ext(0x30), 0x01);
+    }
 }

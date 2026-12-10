@@ -349,6 +349,23 @@ impl Tlcs900h {
         if r < 4 { 0xE0 | (r << 2) } else { 0xF0 | ((r & 0x03) << 2) }
     }
 
+    /// Map the 3-bit destination register code (`op2 & 7`) in `MUL/MULS/DIV/DIVS RR, r/(mem)`
+    /// (`0x40..=0x5F`) to its 8-bit extended register code.
+    ///
+    /// For byte operations, odd codes select the low 16-bit words (`1=WA, 3=BC, 5=DE, 7=HL`)
+    /// and even codes select the high 16-bit words (`0=QWA, 2=QBC, 4=QDE, 6=QHL`) of the
+    /// current bank. For word operations, `0..=7` selects the 32-bit registers `XWA..XSP`.
+    #[inline]
+    pub const fn short_mul_dst_to_ext(r: u8, size: OpSize) -> u8 {
+        match size {
+            OpSize::Byte => {
+                let r = r & 0x07;
+                0xE0 | ((r & 0x06) << 1) | (((r & 0x01) ^ 0x01) << 1)
+            }
+            OpSize::Word | OpSize::Long => Self::short_r16_to_ext(r),
+        }
+    }
+
     /// Read an 8-bit register via 8-bit extended code `R`.
     #[inline]
     pub fn read_r8_ext(&self, code: u8) -> u8 {
@@ -1678,22 +1695,22 @@ impl Tlcs900h {
             // MUL / MULS / DIV / DIVS RR, r
             0x40..=0x47 => {
                 let src = self.read_reg_ext(ext, size);
-                self.exec_mul(Self::short_r16_to_ext(op2 & 7), src, size, false);
+                self.exec_mul(Self::short_mul_dst_to_ext(op2 & 7, size), src, size, false);
                 14
             }
             0x48..=0x4F => {
                 let src = self.read_reg_ext(ext, size);
-                self.exec_mul(Self::short_r16_to_ext(op2 & 7), src, size, true);
+                self.exec_mul(Self::short_mul_dst_to_ext(op2 & 7, size), src, size, true);
                 14
             }
             0x50..=0x57 => {
                 let src = self.read_reg_ext(ext, size);
-                self.exec_div(Self::short_r16_to_ext(op2 & 7), src, size, false);
+                self.exec_div(Self::short_mul_dst_to_ext(op2 & 7, size), src, size, false);
                 22
             }
             0x58..=0x5F => {
                 let src = self.read_reg_ext(ext, size);
-                self.exec_div(Self::short_r16_to_ext(op2 & 7), src, size, true);
+                self.exec_div(Self::short_mul_dst_to_ext(op2 & 7, size), src, size, true);
                 24
             }
             // INC #3, r
@@ -2137,22 +2154,22 @@ impl Tlcs900h {
             // MUL / MULS / DIV / DIVS RR, (ea)
             0x40..=0x47 => {
                 let m = self.read_mem(bus, ea, size);
-                self.exec_mul(Self::short_r16_to_ext(op2 & 7), m, size, false);
+                self.exec_mul(Self::short_mul_dst_to_ext(op2 & 7, size), m, size, false);
                 16
             }
             0x48..=0x4F => {
                 let m = self.read_mem(bus, ea, size);
-                self.exec_mul(Self::short_r16_to_ext(op2 & 7), m, size, true);
+                self.exec_mul(Self::short_mul_dst_to_ext(op2 & 7, size), m, size, true);
                 16
             }
             0x50..=0x57 => {
                 let m = self.read_mem(bus, ea, size);
-                self.exec_div(Self::short_r16_to_ext(op2 & 7), m, size, false);
+                self.exec_div(Self::short_mul_dst_to_ext(op2 & 7, size), m, size, false);
                 24
             }
             0x58..=0x5F => {
                 let m = self.read_mem(bus, ea, size);
-                self.exec_div(Self::short_r16_to_ext(op2 & 7), m, size, true);
+                self.exec_div(Self::short_mul_dst_to_ext(op2 & 7, size), m, size, true);
                 26
             }
             // INC #3, (ea)
@@ -2759,5 +2776,27 @@ mod tests {
         cpu.step(&mut bus);
         assert_eq!(cpu.pc, 0x108);
         assert!(!cpu.flag(flag::C));
+    }
+
+    #[test]
+    fn byte_mul_and_div_use_current_bank_word_pair_codes() {
+        let mut bus = FlatBus::new(0x10000);
+        let mut cpu = Tlcs900h::new();
+        cpu.set_xsp(0x6C00);
+        cpu.pc = 0x100;
+        // L = 12, E = 15, WA = -100 (0xFF9C)
+        cpu.write_reg_short(7, OpSize::Byte, 12);
+        cpu.write_reg_short(5, OpSize::Byte, 15);
+        cpu.write_reg_short(0, OpSize::Word, (-100i16) as u16 as u32);
+        // CD 47 = MUL HL, E  (must target HL=0xEC, NOT SP!)
+        // CD 59 = DIVS WA, E (must target WA=0xE0, NOT BC!)
+        bus.load(0x100, &[0xCD, 0x47, 0xCD, 0x59]);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.read_reg_short(3, OpSize::Word), 180);
+        assert_eq!(cpu.xsp(), 0x6C00);
+        cpu.step(&mut bus);
+        // -100 / 15 = quotient -6 (0xFA), remainder -10 (0xF6)
+        assert_eq!(cpu.read_reg_short(1, OpSize::Byte), (-6i8) as u8 as u32);
+        assert_eq!(cpu.read_reg_short(0, OpSize::Byte), (-10i8) as u8 as u32);
     }
 }

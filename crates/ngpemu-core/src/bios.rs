@@ -15,7 +15,7 @@
 //! documentation and observed cartridge behavior.
 
 use crate::cart::Cartridge;
-use crate::cpu::{ADDR_MASK, OpSize, Tlcs900h};
+use crate::cpu::{ADDR_MASK, Tlcs900h};
 use crate::kge::Kge;
 use crate::timers::{IrqSource, Peripherals};
 
@@ -331,10 +331,25 @@ impl Bios {
                 }
             }
             // 0x10..=0x1A ($FFFE40..$FFFE68): VECT_COM* serial link calls (no link partner)
-            0x10..=0x1A => {
+            0x10 | 0x13 | 0x17 | 0x18 => {
+                // COMINIT / COMCREATEDATA / COMSENDSTATUS / COMRECIVESTATUS -> OK / 0 bytes
+                cpu.write_r8_ext(0x30, 0x00);
+            }
+            0x11 | 0x12 | 0x15 | 0x16 => {
+                // COMSENDSTART / COMRECIVESTART / COMONRTS / COMOFFRTS -> void
+            }
+            0x14 => {
+                // VECT_COMGETDATA -> RA3 = 0x01 (COM_BUF_EMPTY)
+                cpu.write_r8_ext(0x30, 0x01);
+            }
+            0x19 => {
+                // VECT_COMCREATEBUFDATA -> RA3 = 0x00 (OK), RB3 = 0 bytes remaining
                 cpu.write_r8_ext(0x30, 0x00);
                 cpu.write_r8_ext(0x35, 0x00);
-                cpu.write_reg_ext(0x34, OpSize::Byte, 0x00);
+            }
+            0x1A => {
+                // VECT_COMGETBUFDATA -> RA3 = 0x01 (COM_BUF_EMPTY)
+                cpu.write_r8_ext(0x30, 0x01);
             }
             _ => {}
         }
