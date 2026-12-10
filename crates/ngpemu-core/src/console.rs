@@ -1,0 +1,593 @@
+//! Full Neo Geo Pocket / Neo Geo Pocket Color machine bus and frame execution.
+
+use crate::audio::{Audio, SAMPLE_RATE};
+use crate::bios::{BIOS_RETI_ADDR, Bios, HLE_SYSCALL_BASE, Language};
+use crate::cart::{CartHeader, Cartridge, LoadError};
+use crate::cpu::{ADDR_MASK, Bus, OpSize, Tlcs900h};
+use crate::kge::{CYCLES_PER_FRAME, FRAME_RATE, Kge, MonoPalette, SCREEN_HEIGHT, SCREEN_WIDTH};
+use crate::timers::{Input, IrqSource, Peripherals};
+use crate::{PowerOn, state};
+
+/// Hardware model selector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Model {
+    /// Automatically choose Neo Geo Pocket Color hardware (supports both color
+    /// and backward-compatible monochrome cartridges).
+    #[default]
+    Auto = 0,
+    /// Original 1998 monochrome Neo Geo Pocket (K1GE).
+    NeoGeoPocket = 1,
+    /// 1999 Neo Geo Pocket Color (K2GE).
+    NeoGeoPocketColor = 2,
+}
+
+impl Model {
+    /// Decode from a setting index (`0` = Auto, `1` = NGP Mono, `2` = NGPC Color).
+    pub const fn from_setting(idx: i32) -> Self {
+        match idx {
+            1 => Self::NeoGeoPocket,
+            2 => Self::NeoGeoPocketColor,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Hardware subsystem bundle borrowed by the TLCS-900/H `Bus` implementation.
+#[derive(Clone, Debug)]
+pub struct Hardware {
+    /// 12 KiB main work RAM (`$004000..=$006FFF`).
+    pub ram: Vec<u8>,
+    /// Loaded cartridge (CS0 + optional CS1 NOR Flash).
+    pub cart: Cartridge,
+    /// K1GE / K2GE video display processor (`$008000..=$00BFFF`).
+    pub kge: Kge,
+    /// Z80 + T6W28 PSG + dual DAC audio subsystem (`$007000..=$007FFF`).
+    pub audio: Audio,
+    /// TMP95C061F timers, microDMA, interrupt controller, RTC, and input (`$0000..=$00FF`).
+    pub periph: Peripherals,
+    /// 64 KiB BIOS ROM (`$FF0000..=$FFFFFF`).
+    pub bios: Bios,
+    /// True if emulating Neo Geo Pocket Color hardware (K2GE).
+    pub is_color_hw: bool,
+    /// Configured system language (`$006F87`).
+    pub language: Language,
+    /// Power-on determinism configuration.
+    pub power_on: PowerOn,
+}
+
+impl Hardware {
+    /// Read a byte from the 24-bit TLCS-900/H address space.
+    #[inline]
+    pub fn read8(&self, addr: u32) -> u8 {
+        match addr & ADDR_MASK {
+            0x0000_0000..=0x0000_00FF => match addr & 0xFF {
+                0xA2 => self.audio.dac_right,
+                0xA3 => self.audio.dac_left,
+                0xB8 => {
+                    if self.audio.z80_active {
+                        0x55
+                    } else {
+                        0xAA
+                    }
+                }
+                0xB9 => {
+                    if self.audio.dac_active {
+                        0x55
+                    } else {
+                        0xAA
+                    }
+                }
+                0xBC => self.audio.comm_byte,
+                _ => self.periph.read_sfr(addr),
+            },
+            0x0000_4000..=0x0000_6FFF => self.ram[(addr - 0x4000) as usize],
+            0x0000_7000..=0x0000_7FFF => self.audio.ram[(addr - 0x7000) as usize],
+            0x0000_8000..=0x0000_BFFF => self.kge.read8((addr - 0x8000) as usize),
+            0x0020_0000..=0x003F_FFFF => self.cart.read_cs0(addr - 0x0020_0000),
+            0x0080_0000..=0x009F_FFFF => self.cart.read_cs1(addr - 0x0080_0000),
+            0x00FF_0000..=0x00FF_FFFF => self.bios.read8(addr - 0x00FF_0000),
+            _ => 0xFF,
+        }
+    }
+
+    /// Write a byte to the 24-bit TLCS-900/H address space.
+    #[inline]
+    pub fn write8(&mut self, addr: u32, val: u8) {
+        match addr & ADDR_MASK {
+            0x0000_0000..=0x0000_00FF => {
+                match addr & 0xFF {
+                    0xA2 => self.audio.dac_right = val,
+                    0xA3 => self.audio.dac_left = val,
+                    0xB8 => self.audio.write_z80_ctrl(val),
+                    0xB9 => self.audio.write_dac_ctrl(val),
+                    0xBA => self.audio.trigger_z80_nmi(),
+                    0xBC => self.audio.comm_byte = val,
+                    _ => {}
+                }
+                self.periph.write_sfr(addr, val);
+            }
+            0x0000_4000..=0x0000_6FFF => self.ram[(addr - 0x4000) as usize] = val,
+            0x0000_7000..=0x0000_7FFF => self.audio.ram[(addr - 0x7000) as usize] = val,
+            0x0000_8000..=0x0000_BFFF => self.kge.write8((addr - 0x8000) as usize, val),
+            0x0020_0000..=0x003F_FFFF => self.cart.write_cs0(addr - 0x0020_0000, val),
+            0x0080_0000..=0x009F_FFFF => self.cart.write_cs1(addr - 0x0080_0000, val),
+            _ => {}
+        }
+    }
+
+    /// Read a sized value for microDMA transfers.
+    fn read_sized(&self, addr: u32, size: OpSize) -> u32 {
+        match size {
+            OpSize::Byte => u32::from(self.read8(addr)),
+            OpSize::Word => {
+                let lo = u32::from(self.read8(addr));
+                let hi = u32::from(self.read8(addr.wrapping_add(1)));
+                lo | (hi << 8)
+            }
+            OpSize::Long => {
+                let b0 = u32::from(self.read8(addr));
+                let b1 = u32::from(self.read8(addr.wrapping_add(1)));
+                let b2 = u32::from(self.read8(addr.wrapping_add(2)));
+                let b3 = u32::from(self.read8(addr.wrapping_add(3)));
+                b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+            }
+        }
+    }
+
+    /// Write a sized value for microDMA transfers.
+    fn write_sized(&mut self, addr: u32, size: OpSize, val: u32) {
+        match size {
+            OpSize::Byte => self.write8(addr, val as u8),
+            OpSize::Word => {
+                self.write8(addr, val as u8);
+                self.write8(addr.wrapping_add(1), (val >> 8) as u8);
+            }
+            OpSize::Long => {
+                self.write8(addr, val as u8);
+                self.write8(addr.wrapping_add(1), (val >> 8) as u8);
+                self.write8(addr.wrapping_add(2), (val >> 16) as u8);
+                self.write8(addr.wrapping_add(3), (val >> 24) as u8);
+            }
+        }
+    }
+}
+
+impl Bus for Hardware {
+    #[inline]
+    fn read8(&mut self, addr: u32) -> u8 {
+        Hardware::read8(self, addr)
+    }
+
+    #[inline]
+    fn write8(&mut self, addr: u32, val: u8) {
+        Hardware::write8(self, addr, val);
+    }
+
+    #[inline]
+    fn read_cr(&self, cr: u8, size: OpSize) -> u32 {
+        self.periph.read_dma_cr(cr, size)
+    }
+
+    #[inline]
+    fn write_cr(&mut self, cr: u8, size: OpSize, val: u32) {
+        self.periph.write_dma_cr(cr, size, val);
+    }
+
+    fn on_swi(&mut self, num: u8, cpu: &mut Tlcs900h) -> bool {
+        if !self.bios.hle {
+            return false;
+        }
+        if num == 1 {
+            // Standard NGP BIOS software interrupt: RW3 (bank 3 high byte of WA = 0x31)
+            // selects the BIOS vector index 0..=23.
+            let idx = usize::from(cpu.read_r8_ext(0x31));
+            self.bios.exec_syscall(
+                idx,
+                cpu,
+                &mut self.ram,
+                &mut self.kge,
+                &mut self.periph,
+                &mut self.cart,
+            );
+            return true;
+        }
+        false
+    }
+
+    fn on_bios_call(&mut self, pc: u32, cpu: &mut Tlcs900h) -> Option<u32> {
+        if !self.bios.hle {
+            return None;
+        }
+        // Check HLE BIOS vector stubs ($FFF000..$FFF05F)
+        if (HLE_SYSCALL_BASE..HLE_SYSCALL_BASE + 96).contains(&pc) && (pc & 3) == 0 {
+            let idx = ((pc - HLE_SYSCALL_BASE) >> 2) as usize;
+            self.bios.exec_syscall(
+                idx,
+                cpu,
+                &mut self.ram,
+                &mut self.kge,
+                &mut self.periph,
+                &mut self.cart,
+            );
+            // Return to caller just as a `CALL ($FFFE00 + idx*4)` expects.
+            cpu.pc = cpu.pop32(self) & ADDR_MASK;
+            return Some(24);
+        }
+
+        // Check BIOS hardware-interrupt trampolines ($FFF100..$FFF13F)
+        if let Some((ram_vec, is_vblank)) = Bios::irq_trampoline_target(pc) {
+            if is_vblank {
+                // Mirror controller register $00B0 into BIOS shadow $006F82 on VBlank.
+                self.ram[0x2F82] = self.periph.input.bits;
+            }
+            let target = self.read_sized(ram_vec, OpSize::Long) & ADDR_MASK;
+            if target != 0 && target != BIOS_RETI_ADDR {
+                cpu.pc = target;
+                return Some(8);
+            }
+            // No user vector installed: execute RETI immediately.
+            let sr = cpu.pop16(self);
+            let ret = cpu.pop32(self) & ADDR_MASK;
+            cpu.set_sr(sr);
+            cpu.pc = ret;
+            cpu.intnest = cpu.intnest.saturating_sub(1);
+            return Some(12);
+        }
+
+        None
+    }
+}
+
+/// Complete SNK Neo Geo Pocket / Neo Geo Pocket Color console.
+#[derive(Clone, Debug)]
+pub struct NeoGeoPocket {
+    /// Main Toshiba TLCS-900/H CPU.
+    pub cpu: Tlcs900h,
+    /// Bus-attached hardware subsystems.
+    pub hw: Hardware,
+    /// Configured model setting (`Auto`, `NeoGeoPocket`, `NeoGeoPocketColor`).
+    pub model: Model,
+    /// Lower-case SHA-1 digest of the loaded ROM (binds savestates to the game).
+    pub rom_sha1: String,
+    /// Total frames executed since reset.
+    pub frames: u64,
+}
+
+impl NeoGeoPocket {
+    /// Load a cartridge with default settings (`Model::Auto`, English, Grayscale mono palette).
+    pub fn load(rom: &[u8]) -> Result<Self, LoadError> {
+        Self::load_with_options(
+            rom,
+            Model::Auto,
+            Language::English,
+            MonoPalette::Grayscale,
+            PowerOn::default(),
+        )
+    }
+
+    /// Load a cartridge with explicit hardware model, language, monochrome
+    /// palette, and determinism options.
+    pub fn load_with_options(
+        rom: &[u8],
+        model: Model,
+        language: Language,
+        mono_palette: MonoPalette,
+        power_on: PowerOn,
+    ) -> Result<Self, LoadError> {
+        let cart = Cartridge::load(rom)?;
+        let is_color_hw = match model {
+            Model::NeoGeoPocket => false,
+            Model::NeoGeoPocketColor | Model::Auto => true,
+        };
+        let mut kge = Kge::new(is_color_hw);
+        kge.mono_palette = mono_palette;
+        let hw = Hardware {
+            ram: vec![power_on.ram_fill; 0x3000],
+            cart,
+            kge,
+            audio: Audio::new(),
+            periph: Peripherals::new(),
+            bios: Bios::new_hle(),
+            is_color_hw,
+            language,
+            power_on,
+        };
+        let rom_sha1 = sha1_hex(rom);
+        let mut ngp = Self { cpu: Tlcs900h::new(), hw, model, rom_sha1, frames: 0 };
+        ngp.reset();
+        Ok(ngp)
+    }
+
+    /// Load an optional developer-only external 64 KiB BIOS image (never used
+    /// in published builds) and reset from `$FFFF00`.
+    pub fn load_external_bios(&mut self, bytes: &[u8]) -> bool {
+        if let Some(bios) = Bios::from_external(bytes) {
+            self.hw.bios = bios;
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reset the console while preserving Flash save data.
+    pub fn reset(&mut self) {
+        self.hw.ram.fill(self.hw.power_on.ram_fill);
+        self.hw.audio = Audio::new();
+        self.hw.periph = Peripherals::new();
+        self.hw.cart.cs0.state = crate::cart::FlashState::ReadArray;
+        self.hw.cart.cs1.state = crate::cart::FlashState::ReadArray;
+        self.frames = 0;
+
+        if self.hw.bios.hle {
+            self.hw.bios.call_counts = [0; 24];
+            self.hw.kge.is_color_hw = self.hw.is_color_hw;
+            self.hw.bios.init_handoff(
+                &mut self.cpu,
+                &mut self.hw.ram,
+                &mut self.hw.kge,
+                &mut self.hw.periph,
+                &self.hw.cart,
+                self.hw.language,
+            );
+        } else {
+            self.hw.kge.reset_registers();
+            self.cpu.reset(&mut self.hw);
+        }
+    }
+
+    /// Parsed cartridge header.
+    #[inline]
+    pub fn header(&self) -> &CartHeader {
+        &self.hw.cart.header
+    }
+
+    /// True if currently emulating Neo Geo Pocket Color hardware.
+    #[inline]
+    pub const fn is_color_hardware(&self) -> bool {
+        self.hw.is_color_hw
+    }
+
+    /// Update the live monochrome K1GE palette (applies immediately).
+    #[inline]
+    pub fn set_mono_palette(&mut self, palette: MonoPalette) {
+        self.hw.kge.mono_palette = palette;
+    }
+
+    /// Update the system language (`$006F87` takes effect at reset or immediately
+    /// for games that re-read `$006F87`).
+    #[inline]
+    pub fn set_language(&mut self, language: Language) {
+        self.hw.language = language;
+        self.hw.ram[0x2F87] = language as u8;
+    }
+
+    /// Native frame rate (`~59.95 Hz`).
+    #[inline]
+    pub const fn frame_rate(&self) -> f64 {
+        FRAME_RATE
+    }
+
+    /// Native audio sample rate (`48,000 Hz`).
+    #[inline]
+    pub const fn sound_rate(&self) -> f64 {
+        SAMPLE_RATE as f64
+    }
+
+    /// Screen dimensions `(160, 152)`.
+    #[inline]
+    pub const fn dimensions() -> (u32, u32) {
+        (SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32)
+    }
+
+    /// Run exactly one video frame (`199` scanlines, `102,485` master clock cycles).
+    pub fn run_frame(&mut self, input: Input) {
+        self.hw.periph.input = input;
+        self.hw.ram[0x2F82] = input.bits;
+        self.hw.audio.clear_buffer();
+
+        let mut remaining = CYCLES_PER_FRAME;
+        while remaining > 0 {
+            let cpu_cycles = self.cpu.step(&mut self.hw);
+            let master_cycles = cpu_cycles.saturating_mul(self.hw.periph.clock_divider());
+            let step = master_cycles.min(remaining);
+            remaining -= step;
+
+            // Advance KGE display processor
+            let ev = self.hw.kge.tick(step);
+            if ev.hblank {
+                let fired = self.hw.periph.pulse_hblank();
+                if fired[0] {
+                    self.try_micro_dma(IrqSource::Timer0);
+                }
+                if fired[1] {
+                    self.try_micro_dma(IrqSource::Timer1);
+                }
+            }
+            if ev.vblank_irq {
+                self.hw.periph.request_irq(IrqSource::VBlank);
+                self.try_micro_dma(IrqSource::VBlank);
+            }
+
+            // Advance prescaled timers
+            self.hw.periph.tick_timers(step);
+
+            // Advance Z80 + T6W28 PSG + 48 kHz audio mixer
+            self.hw.audio.tick(step);
+            if self.hw.audio.take_main_irq() {
+                self.hw.periph.request_irq(IrqSource::Sound);
+                self.try_micro_dma(IrqSource::Sound);
+            }
+
+            // Service highest-priority pending unmasked interrupt
+            self.service_interrupts();
+        }
+
+        self.hw.periph.rtc.tick_frame();
+        self.frames += 1;
+    }
+
+    /// Execute one microDMA transfer if any channel is armed for `src`.
+    fn try_micro_dma(&mut self, src: IrqSource) {
+        if let Some(ch_idx) = self.hw.periph.matching_dma_channel(src) {
+            // Clear the triggering IRQ because microDMA consumes it.
+            self.hw.periph.clear_irq(src);
+            let mut ch = self.hw.periph.dma[ch_idx];
+            let finished = ch.transfer_one(
+                &mut self.hw,
+                |hw, a, sz| hw.read_sized(a, sz),
+                |hw, a, sz, v| hw.write_sized(a, sz, v),
+            );
+            self.hw.periph.dma[ch_idx] = ch;
+            if finished {
+                let tc = match ch_idx {
+                    0 => IrqSource::Dma0,
+                    1 => IrqSource::Dma1,
+                    2 => IrqSource::Dma2,
+                    _ => IrqSource::Dma3,
+                };
+                self.hw.periph.request_irq(tc);
+            }
+        }
+    }
+
+    /// Check the interrupt priority controller and accept the highest pending IRQ.
+    fn service_interrupts(&mut self) {
+        let min_level = self.cpu.iff();
+        if let Some((src, level)) = self.hw.periph.highest_pending_irq(min_level) {
+            let taken = self.cpu.accept_interrupt(&mut self.hw, level, src.vector_addr());
+            if taken > 0 {
+                self.hw.periph.clear_irq(src);
+            }
+        }
+    }
+
+    /// Write the current `160 × 152` frame as packed RGBA8888 into `out`.
+    #[inline]
+    pub fn write_picture_rgba(&self, out: &mut [u8]) {
+        self.hw.kge.write_rgba(out);
+    }
+
+    /// Return the current `160 × 152` frame as packed RGB888.
+    #[inline]
+    pub fn picture_rgb(&self) -> Vec<u8> {
+        self.hw.kge.picture_rgb()
+    }
+
+    /// Interleaved 48 kHz stereo `i16` samples produced during the last frame.
+    #[inline]
+    pub fn audio(&self) -> &[i16] {
+        &self.hw.audio.buffer
+    }
+
+    /// Compact `NGPF` battery save overlay (empty if Flash has not been written).
+    #[inline]
+    pub fn save_data(&mut self) -> &[u8] {
+        self.hw.cart.save_data()
+    }
+
+    /// Restore a previously saved `NGPF` battery save overlay.
+    #[inline]
+    pub fn load_save(&mut self, saved: &[u8]) {
+        self.hw.cart.load_save(saved);
+    }
+
+    /// Serialize complete console state into a versioned `forge-state` blob.
+    pub fn save_state(&mut self) -> Vec<u8> {
+        state::save(self)
+    }
+
+    /// Restore complete console state from a versioned `forge-state` blob.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        state::load(self, bytes)
+    }
+}
+
+/// Lower-case hex SHA-1 digest of `data` (used to identify cartridge titles).
+pub fn sha1_hex(data: &[u8]) -> String {
+    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut buf = data.to_vec();
+    buf.push(0x80);
+    while (buf.len() % 64) != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in buf.as_chunks::<64>().0 {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp =
+                a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+
+    format!("{:08x}{:08x}{:08x}{:08x}{:08x}", h[0], h[1], h[2], h[3], h[4])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_bootable_rom() -> Vec<u8> {
+        let mut rom = vec![0xFFu8; 512 * 1024];
+        rom[0..28].copy_from_slice(b"COPYRIGHT BY SNK CORPORATION");
+        rom[0x1C..0x20].copy_from_slice(&0x0020_0040u32.to_le_bytes());
+        rom[0x23] = 0x10; // NGPC color
+        rom[0x24..0x30].copy_from_slice(b"BOOT TEST   ");
+        // Program at $200040:
+        //   LD ($83E0), 0x0F   (set BG palette 0 = bright red 0x000F)
+        //   LD ($83E1), 0x00
+        //   LD ($8118), 0x80   (enable BG palette 0)
+        //   HALT
+        //   JR -3              (loop forever)
+        let code: &[u8] = &[
+            0xF1, 0xE0, 0x83, 0x00, 0x0F, // LD ($83E0), 0x0F
+            0xF1, 0xE1, 0x83, 0x00, 0x00, // LD ($83E1), 0x00
+            0xF1, 0x18, 0x81, 0x00, 0x80, // LD ($8118), 0x80
+            0x05, // HALT
+            0x68, 0xFD, // JR T, -3
+        ];
+        rom[0x40..0x40 + code.len()].copy_from_slice(code);
+        rom
+    }
+
+    #[test]
+    fn bootable_rom_renders_colored_frame_and_produces_audio() {
+        let rom = make_bootable_rom();
+        let mut ngp = NeoGeoPocket::load(&rom).unwrap();
+        ngp.run_frame(Input::NONE);
+        assert_eq!(ngp.hw.kge.framebuffer[0], 0x000F);
+        assert_eq!(ngp.frames, 1);
+        assert!(ngp.audio().len() >= 1500);
+    }
+
+    #[test]
+    fn sha1_matches_standard_rfc3174_vector() {
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+}

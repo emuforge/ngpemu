@@ -19,3 +19,4 @@
   - [K1GE and K2GE Display Processor](hw/kge.md)
   - [Audio Subsystem (Z80, T6W28 PSG, and Dual DACs)](hw/audio.md)
   - [On-Chip Peripherals, Timers, MicroDMA, and RTC](hw/peripherals.md)
+  - [Built-in BIOS Replacement](hw/bios.md)

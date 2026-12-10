@@ -7,3 +7,4 @@ Hardware subsystems and formats of the SNK Neo Geo Pocket and Neo Geo Pocket Col
 - [K1GE and K2GE Display Processor](kge.md)
 - [Audio Subsystem (Z80, T6W28 PSG, and Dual DACs)](audio.md)
 - [On-Chip Peripherals, Timers, MicroDMA, and RTC](peripherals.md)
+- [Built-in BIOS Replacement](bios.md)

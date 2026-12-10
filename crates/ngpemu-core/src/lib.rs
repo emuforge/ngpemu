@@ -8,10 +8,19 @@
 #![forbid(unsafe_code)]
 
 pub mod audio;
+pub mod bios;
 pub mod cart;
+pub mod console;
 pub mod cpu;
 pub mod kge;
+pub mod state;
 pub mod timers;
+
+pub use bios::Language;
+pub use cart::{CartHeader, LoadError};
+pub use console::{Model, NeoGeoPocket, sha1_hex};
+pub use kge::{FRAME_RATE, MonoPalette, SCREEN_HEIGHT, SCREEN_WIDTH};
+pub use timers::{Input, button};
 
 /// What has to be the same for two runs to be the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,0 +1,51 @@
+# Built-in BIOS Replacement
+
+Real Neo Geo Pocket and Neo Geo Pocket Color consoles run a 64 KiB internal BIOS ROM mapped at
+`$FF0000..=$FFFFFF` that initializes hardware, exposes system variables in `$006F80..=$006FFF`,
+provides an interrupt trampoline table into `$006FB8..=$006FFC`, and implements system calls via
+`$FFFE00..=$FFFE5F` (`SWI 1` / indirect call through the vector table).
+
+`ngpemu` requires **no external BIOS file**. No SNK BIOS bytes or disassemblies were used.
+`crates/ngpemu-core/src/bios.rs` synthesizes our own 64 KiB replacement from public hardware
+documentation and observed cartridge behavior.
+
+## Reset Hand-off State
+
+| Component | Initial value |
+|---|---|
+| CPU registers | `XSP = $006C00`, `SR = $8800` (`SYSM=1, MAX=1, IFF=0, RFP=0`), `PC` = cartridge header `$20001C` |
+| System RAM (`$006F80..=$006FFF`) | Battery voltage `$6F80 = $03FF`, controller shadow `$6F82 = 0`, user boot `$6F84 = 0`, language `$6F87` (`0` Japanese / `1` English), OS version `$6F91` and color flag `$6F95` (`$00` mono / `$10` color) |
+| User vector table (`$006FB8..=$006FFC`) | All 18 entries initialized to a safe BIOS `RETI` stub (`$FFF200`) |
+| KGE display | Default full-screen window (`160×152`), VBlank IRQ enabled (`$8000 = $80`), `$87E2 = $00` (color) or `$80` (monochrome), original 8×8 ASCII font uploaded to `$A200..$A7FF` |
+| Interrupt controller | `INT4` (VBlank) enabled at priority level `4` |
+
+## Supported BIOS Vectors (`$FFFE00..=$FFFE5F` and `SWI 1`)
+
+- `0` (`VECT_SHUTDOWN`): halts the CPU.
+- `1` (`VECT_CLOCKGEARSET`): writes `RB3 & 7` to clock gear register `$0080`.
+- `2` (`VECT_RTCGET`): writes 7 packed BCD RTC bytes to `(XHL3)`.
+- `3` (`VECT_INTLVSET`): sets interrupt priority `RB3` for source `RC3`.
+- `4` (`VECT_SYSFONTSET`): uploads our original 8×8 ASCII font into KGE tile RAM with foreground
+  `RA3 & 3` and background `(RA3 >> 4) & 3`.
+- `5..=7` (`VECT_FLASHWRITE`, `VECT_FLASHALLERS`, `VECT_FLASHERS`): programs or erases Flash
+  blocks on CS0/CS1 (`RA3` = chip, `RB3` = block, `RBC3` = 256-byte count, `XHL3` = source,
+  `XDE3` = destination offset), returning `RA3 = 0` on success.
+- `8..=10` (`VECT_ALARMSET`, `VECT_ALARMDOWNSET`, `VECT_FLASHPROTECT`): acknowledged (`RA3 = 0`).
+- `11` (`VECT_GEMODESET`): updates K2GE/K1GE mode bit `$87E2` bit 7 from `RA3`.
+- `12..=23` (`VECT_COM*`): stubbed cleanly as no link partner present so cartridges never deadlock.
+
+## Interrupt Trampolines
+
+Hardware interrupt vectors (`$FFFF0C..=$FFFF80`) target BIOS stubs at `$FFF100..=$FFF13C` that
+dispatch to the game's installed RAM vectors (`$006FB8..=$006FFC`). The VBlank trampoline (`INT4`)
+copies `$00B0` into `$006F82` before entering `($006FCC)` so cartridges reading either address
+receive current controller input.
+
+## Limitations
+
+- The startup splash logo and built-in calendar/settings menu are skipped; cartridges boot directly
+  into their entry point.
+- Because no physical Neo Geo Pocket with a flash cart or debug interface was available during
+  bring-up, BIOS behavior rests on public documentation and headless verification against retail
+  cartridges. `ngpemu-dev` includes an optional `firmware` feature (`forge-firmware`) so a
+  developer with their own console dump can compare calls at the boundary.
