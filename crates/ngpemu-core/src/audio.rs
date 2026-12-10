@@ -210,10 +210,12 @@ pub struct Audio {
     pub ram: Vec<u8>,
     /// Toshiba T6W28 stereo PSG.
     pub psg: T6w28,
-    /// True when `$00B8 == 0x55` (Z80 and sound chip enabled).
+    /// True when `$00B9 == 0x55` (Z80 sound CPU running).
     pub z80_active: bool,
-    /// True when `$00B9 == 0x55` (DAC / mixer enabled).
+    /// True when `$00B8 == 0x55` (T6W28 sound chip & DAC output enabled).
     pub dac_active: bool,
+    /// Latched `/INT` line to Z80 (asserted by TMP95C061F Timer 3 overflow `TO3`).
+    pub z80_irq_pending: bool,
     /// Shared communication byte (`$00BC` on main CPU, `$8000` on Z80).
     pub comm_byte: u8,
     /// Direct 8-bit unsigned PCM DAC right (`$00A2`).
@@ -241,6 +243,7 @@ struct Z80BusView<'a> {
     psg: &'a mut T6w28,
     comm_byte: &'a mut u8,
     main_irq_requested: &'a mut bool,
+    z80_irq_pending: &'a mut bool,
 }
 
 impl Z80Bus for Z80BusView<'_> {
@@ -279,12 +282,18 @@ impl Z80Bus for Z80BusView<'_> {
 
     #[inline]
     fn int(&mut self, _at: u64) -> bool {
-        false
+        *self.z80_irq_pending
     }
 
     #[inline]
-    fn next_interrupt(&mut self, _at: u64) -> u64 {
-        u64::MAX
+    fn next_interrupt(&mut self, at: u64) -> u64 {
+        if *self.z80_irq_pending { at } else { u64::MAX }
+    }
+
+    #[inline]
+    fn acknowledge(&mut self, _at: u64) -> u8 {
+        *self.z80_irq_pending = false;
+        0xFF
     }
 }
 
@@ -297,6 +306,7 @@ impl Audio {
             psg: T6w28::new(),
             z80_active: false,
             dac_active: false,
+            z80_irq_pending: false,
             comm_byte: 0,
             dac_right: 0x80,
             dac_left: 0x80,
@@ -312,20 +322,30 @@ impl Audio {
         self.buffer.clear();
     }
 
-    /// Activate (`0x55`) or deactivate/reset (`0xAA`) the Z80 (`$00B8`).
+    /// Activate (`0x55`) or deactivate/reset (`0xAA`) the Z80 (`$00B9`).
     pub fn write_z80_ctrl(&mut self, val: u8) {
         match val {
             0x55 => {
                 if !self.z80_active {
                     self.z80.reset();
+                    self.z80_irq_pending = false;
                 }
                 self.z80_active = true;
             }
             0xAA => {
                 self.z80_active = false;
+                self.z80_irq_pending = false;
                 self.z80.reset();
             }
             _ => {}
+        }
+    }
+
+    /// Assert `/INT` on the Z80 (triggered by Timer 3 overflow `TO3`).
+    #[inline]
+    pub fn request_z80_irq(&mut self) {
+        if self.z80_active {
+            self.z80_irq_pending = true;
         }
     }
 
@@ -366,6 +386,7 @@ impl Audio {
                 psg: &mut self.psg,
                 comm_byte: &mut self.comm_byte,
                 main_irq_requested: &mut self.main_irq_requested,
+                z80_irq_pending: &mut self.z80_irq_pending,
             };
             self.z80.run(&mut view, target);
         }
@@ -377,7 +398,7 @@ impl Audio {
         self.sample_acc += u64::from(main_cycles) * u64::from(SAMPLE_RATE);
         while self.sample_acc >= MAIN_CLOCK_HZ {
             self.sample_acc -= MAIN_CLOCK_HZ;
-            let (mut l, mut r) = if self.z80_active { self.psg.sample() } else { (0, 0) };
+            let (mut l, mut r) = if self.dac_active { self.psg.sample() } else { (0, 0) };
             if self.dac_active {
                 let dl = (i32::from(self.dac_left) - 128) * 64;
                 let dr = (i32::from(self.dac_right) - 128) * 64;

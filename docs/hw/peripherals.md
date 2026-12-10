@@ -10,6 +10,8 @@ Implemented in `crates/ngpemu-core/src/timers.rs`.
 - Driven by the shared clock prescaler (`T1 = /32`, `T4 = /128`, `T16 = /512`, `T256 = /8192`) or,
   for Timer 0 (`T01MOD[1:0] == 0`), by KGE HBlank (`TI0`), with optional `T0 -> T1` and `T2 -> T3`
   cascading for 16-bit intervals and per-scanline raster interrupts.
+- Timer 3 overflow (`TO3`) also drives the Z80 sound CPU's `/INT` pin, clocking the audio driver
+  independently of the TLCS-900/H `INTT3` interrupt priority.
 
 ## MicroDMA (`0`–`3`)
 

@@ -539,10 +539,12 @@ impl Peripherals {
     }
 
     /// Advance prescaled timers `T0`–`T3` by `cycles` TLCS-900/H cycles.
-    pub fn tick_timers(&mut self, cycles: u32) {
+    /// Returns `true` if Timer 3 overflowed (connected to Z80 `/INT` on NGP).
+    pub fn tick_timers(&mut self, cycles: u32) -> bool {
         let prev = self.prescaler;
         let next = prev.wrapping_add(cycles);
         self.prescaler = next;
+        let mut t3_ovf = false;
 
         // TMP95C061F prescaler taps (from 6.144 MHz):
         // T1  = /32   (bit 5 transitions)
@@ -615,10 +617,12 @@ impl Peripherals {
             };
             for _ in 0..ticks {
                 if self.increment_timer(3) {
+                    t3_ovf = true;
                     self.request_irq(IrqSource::Timer3);
                 }
             }
         }
+        t3_ovf
     }
 
     #[inline]

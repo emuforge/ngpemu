@@ -84,6 +84,7 @@ impl Stateful for Audio {
         self.psg.state(io);
         self.z80_active.state(io);
         self.dac_active.state(io);
+        self.z80_irq_pending.state(io);
         self.comm_byte.state(io);
         self.dac_right.state(io);
         self.dac_left.state(io);

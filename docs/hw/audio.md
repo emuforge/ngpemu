@@ -17,11 +17,14 @@ Implemented in `crates/ngpemu-core/src/audio.rs`.
 | `$C000` | Write asserts `INT5` (sound IRQ) on the TLCS-900/H |
 
 On the TLCS-900/H side:
-- `$00B8 = 0x55`: activates the Z80 sound CPU and audio chip; `$00B8 = 0xAA` holds it in reset.
-- `$00B9 = 0x55`: activates the sound DAC / audio mixer output.
+- `$00B8 = 0x55`: activates the T6W28 PSG and dual PCM DAC sound chip (`0xAA` disables).
+- `$00B9 = 0x55`: releases the Z80 sound CPU from reset (`0xAA` holds it in reset).
 - `$00BA`: writing any value triggers an NMI on the Z80.
 - `$00BC`: reads/writes the shared Z80 communication latch (`$8000`).
 - `$00A2` / `$00A3`: 8-bit unsigned direct PCM DAC outputs (right and left).
+- **Timer 3 (`TO3`) -> Z80 `/INT`:** Each Timer 3 overflow asserts the Z80's maskable `/INT` pin
+  (`IM 1`, vector `$0038`), providing the periodic music/SFX driver tick that retail sound drivers
+  rely on even when `INTT3` priority is disabled on the TLCS-900/H.
 
 ## Toshiba T6W28 Stereo PSG
 

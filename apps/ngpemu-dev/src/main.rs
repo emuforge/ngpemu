@@ -470,7 +470,9 @@ fn main() -> ExitCode {
                 if ev.vblank_irq {
                     ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::VBlank);
                 }
-                ngp.hw.periph.tick_timers(step_c);
+                if ngp.hw.periph.tick_timers(step_c) {
+                    ngp.hw.audio.request_z80_irq();
+                }
                 ngp.hw.audio.tick(step_c);
                 if ngp.hw.audio.take_main_irq() {
                     ngp.hw.periph.request_irq(ngpemu_core::timers::IrqSource::Sound);

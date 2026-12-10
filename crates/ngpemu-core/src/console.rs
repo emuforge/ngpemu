@@ -65,14 +65,14 @@ impl Hardware {
                 0xA2 => self.audio.dac_right,
                 0xA3 => self.audio.dac_left,
                 0xB8 => {
-                    if self.audio.z80_active {
+                    if self.audio.dac_active {
                         0x55
                     } else {
                         0xAA
                     }
                 }
                 0xB9 => {
-                    if self.audio.dac_active {
+                    if self.audio.z80_active {
                         0x55
                     } else {
                         0xAA
@@ -99,8 +99,8 @@ impl Hardware {
                 match addr & 0xFF {
                     0xA2 => self.audio.dac_right = val,
                     0xA3 => self.audio.dac_left = val,
-                    0xB8 => self.audio.write_z80_ctrl(val),
-                    0xB9 => self.audio.write_dac_ctrl(val),
+                    0xB8 => self.audio.write_dac_ctrl(val),
+                    0xB9 => self.audio.write_z80_ctrl(val),
                     0xBA => self.audio.trigger_z80_nmi(),
                     0xBC => self.audio.comm_byte = val,
                     _ => {}
@@ -410,8 +410,10 @@ impl NeoGeoPocket {
                 self.try_micro_dma(IrqSource::VBlank);
             }
 
-            // Advance prescaled timers
-            self.hw.periph.tick_timers(step);
+            // Advance prescaled timers (Timer 3 overflow drives Z80 /INT)
+            if self.hw.periph.tick_timers(step) {
+                self.hw.audio.request_z80_irq();
+            }
 
             // Advance Z80 + T6W28 PSG + 48 kHz audio mixer
             self.hw.audio.tick(step);
@@ -597,5 +599,37 @@ mod tests {
     #[test]
     fn sha1_matches_standard_rfc3174_vector() {
         assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[test]
+    fn timer3_overflow_drives_z80_im1_interrupt() {
+        let rom = make_bootable_rom();
+        let mut ngp = NeoGeoPocket::load(&rom).unwrap();
+        // Z80 program at $0000:
+        //   $0000: ED 56       IM 1
+        //   $0002: FB          EI
+        //   $0003: 76          HALT
+        //   $0004: 18 FD       JR -3
+        //   $0038: 21 00 01    LD HL, $0100
+        //   $003B: 34          INC (HL)
+        //   $003C: FB          EI
+        //   $003D: ED 4D       RETI
+        let z80_init: &[u8] = &[0xED, 0x56, 0xFB, 0x76, 0x18, 0xFD];
+        ngp.hw.audio.ram[0x00..z80_init.len()].copy_from_slice(z80_init);
+        let z80_isr: &[u8] = &[0x21, 0x00, 0x01, 0x34, 0xFB, 0xED, 0x4D];
+        ngp.hw.audio.ram[0x38..0x38 + z80_isr.len()].copy_from_slice(z80_isr);
+        // Enable audio chip ($00B8), release Z80 ($00B9), configure Timer 3 (T23MOD=0x04 -> T1,
+        // TREG3=0x10, TRUN=0x88 -> prescaler + T3).
+        ngp.hw.write8(0x00B8, 0x55);
+        ngp.hw.write8(0x00B9, 0x55);
+        ngp.hw.write8(0x0028, 0x04);
+        ngp.hw.write8(0x0027, 0x10);
+        ngp.hw.write8(0x0020, 0x88);
+        ngp.run_frame(Input::NONE);
+        assert!(
+            ngp.hw.audio.ram[0x0100] > 0,
+            "expected Timer 3 overflow to fire Z80 IM 1 ISR, counter={}",
+            ngp.hw.audio.ram[0x0100]
+        );
     }
 }
