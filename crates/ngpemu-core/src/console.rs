@@ -54,9 +54,29 @@ pub struct Hardware {
     pub language: Language,
     /// Power-on determinism configuration.
     pub power_on: PowerOn,
+    /// Master-clock cycles accumulated for lazy Z80/T6W28 catch-up.
+    /// Flushed before any shared-RAM / audio-SFR / INT5 / TO3 / scanline / savestate boundary.
+    pub pending_audio_cycles: u32,
 }
 
 impl Hardware {
+    /// Catch up the Z80, T6W28 PSG, and 48 kHz mixer by any accumulated master cycles.
+    /// Returns `true` if the Z80 asserted `INT5` (`$C000`) during catch-up.
+    #[inline]
+    pub fn flush_audio(&mut self) -> bool {
+        let c = self.pending_audio_cycles;
+        if c == 0 {
+            return false;
+        }
+        self.pending_audio_cycles = 0;
+        self.audio.tick(c);
+        if self.audio.take_main_irq() {
+            self.periph.request_irq(IrqSource::Sound);
+            true
+        } else {
+            false
+        }
+    }
     /// Read a byte from the 24-bit TLCS-900/H address space.
     #[inline]
     pub fn read8(&self, addr: u32) -> u8 {
@@ -108,17 +128,38 @@ impl Hardware {
             0x0000_8000..=0x0000_BFFF => self.kge.write8((a - 0x8000) as usize, val),
             0x0000_0000..=0x0000_00FF => {
                 match a & 0xFF {
-                    0xA2 => self.audio.dac_right = val,
-                    0xA3 => self.audio.dac_left = val,
-                    0xB8 => self.audio.write_dac_ctrl(val),
-                    0xB9 => self.audio.write_z80_ctrl(val),
-                    0xBA => self.audio.trigger_z80_nmi(),
-                    0xBC => self.audio.comm_byte = val,
+                    0xA2 => {
+                        self.flush_audio();
+                        self.audio.dac_right = val;
+                    }
+                    0xA3 => {
+                        self.flush_audio();
+                        self.audio.dac_left = val;
+                    }
+                    0xB8 => {
+                        self.flush_audio();
+                        self.audio.write_dac_ctrl(val);
+                    }
+                    0xB9 => {
+                        self.flush_audio();
+                        self.audio.write_z80_ctrl(val);
+                    }
+                    0xBA => {
+                        self.flush_audio();
+                        self.audio.trigger_z80_nmi();
+                    }
+                    0xBC => {
+                        self.flush_audio();
+                        self.audio.comm_byte = val;
+                    }
                     _ => {}
                 }
                 self.periph.write_sfr(a, val);
             }
-            0x0000_7000..=0x0000_7FFF => self.audio.ram[(a - 0x7000) as usize] = val,
+            0x0000_7000..=0x0000_7FFF => {
+                self.flush_audio();
+                self.audio.ram[(a - 0x7000) as usize] = val;
+            }
             0x0020_0000..=0x003F_FFFF => self.cart.write_cs0(a - 0x0020_0000, val),
             0x0080_0000..=0x009F_FFFF => self.cart.write_cs1(a - 0x0080_0000, val),
             _ => {}
@@ -165,7 +206,19 @@ impl Hardware {
 impl Bus for Hardware {
     #[inline]
     fn read8(&mut self, addr: u32) -> u8 {
-        Hardware::read8(self, addr)
+        let a = addr & ADDR_MASK;
+        if (0x0020_0000..=0x003F_FFFF).contains(&a) {
+            return self.cart.read_cs0(a - 0x0020_0000);
+        }
+        if (0x0000_4000..=0x0000_6FFF).contains(&a) {
+            return self.ram[(a - 0x4000) as usize];
+        }
+        if (0x0000_7000..=0x0000_7FFF).contains(&a)
+            || (a <= 0x00FF && matches!(a & 0xFF, 0x71 | 0xA2 | 0xA3 | 0xB8 | 0xB9 | 0xBC))
+        {
+            self.flush_audio();
+        }
+        Hardware::read8(self, a)
     }
 
     #[inline]
@@ -180,8 +233,8 @@ impl Bus for Hardware {
             let off = (a - 0x4000) as usize;
             return u16::from_le_bytes([self.ram[off], self.ram[off + 1]]);
         }
-        let lo = u16::from(Hardware::read8(self, a));
-        let hi = u16::from(Hardware::read8(self, a.wrapping_add(1)));
+        let lo = u16::from(Bus::read8(self, a));
+        let hi = u16::from(Bus::read8(self, a.wrapping_add(1)));
         lo | (hi << 8)
     }
 
@@ -367,6 +420,7 @@ impl NeoGeoPocket {
             is_color_hw,
             language,
             power_on,
+            pending_audio_cycles: 0,
         };
         let rom_sha1 = sha1_hex(rom);
         let mut ngp = Self { cpu: Tlcs900h::new(), hw, model, rom_sha1, frames: 0 };
@@ -390,6 +444,7 @@ impl NeoGeoPocket {
     pub fn reset(&mut self) {
         self.hw.ram.fill(self.hw.power_on.ram_fill);
         self.hw.audio = Audio::new();
+        self.hw.pending_audio_cycles = 0;
         self.hw.periph = Peripherals::new();
         self.hw.cart.cs0.state = crate::cart::FlashState::ReadArray;
         self.hw.cart.cs1.state = crate::cart::FlashState::ReadArray;
@@ -469,6 +524,9 @@ impl NeoGeoPocket {
             let step = master_cycles.min(remaining);
             remaining -= step;
 
+            // Accumulate master cycles for lazy Z80/T6W28 catch-up.
+            self.hw.pending_audio_cycles += step;
+
             // Advance KGE display processor
             let ev = self.hw.kge.tick(step);
             if ev.hblank {
@@ -485,22 +543,33 @@ impl NeoGeoPocket {
                 self.try_micro_dma(IrqSource::VBlank);
             }
 
-            // Advance prescaled timers (Timer 3 overflow drives Z80 /INT)
+            // Advance prescaled timers (Timer 3 TO3 falling edge drives Z80 /INT)
             if self.hw.periph.tick_timers(step) {
+                if self.hw.flush_audio() {
+                    self.try_micro_dma(IrqSource::Sound);
+                }
                 self.hw.audio.request_z80_irq();
             }
 
-            // Advance Z80 + T6W28 PSG + 48 kHz audio mixer
-            self.hw.audio.tick(step);
-            if self.hw.audio.take_main_irq() {
-                self.hw.periph.request_irq(IrqSource::Sound);
+            // Catch up Z80/audio at scanline boundaries, or per step if main CPU unmasked INT5.
+            if (ev.hblank
+                || ev.vblank_irq
+                || ev.frame_complete
+                || (self.hw.periph.inte[1] & 0x70) != 0)
+                && self.hw.flush_audio()
+            {
                 self.try_micro_dma(IrqSource::Sound);
             }
 
             // Service highest-priority pending unmasked interrupt
-            self.service_interrupts();
+            if self.hw.periph.has_pending_irq() {
+                self.service_interrupts();
+            }
         }
 
+        if self.hw.flush_audio() {
+            self.try_micro_dma(IrqSource::Sound);
+        }
         self.hw.periph.rtc.tick_frame();
         self.hw.cart.flush_save_cache();
         self.frames += 1;
@@ -509,6 +578,7 @@ impl NeoGeoPocket {
     /// Execute one microDMA transfer if any channel is armed for `src`.
     fn try_micro_dma(&mut self, src: IrqSource) {
         if let Some(ch_idx) = self.hw.periph.matching_dma_channel(src) {
+            self.hw.flush_audio();
             // Clear the triggering IRQ because microDMA consumes it.
             self.hw.periph.clear_irq(src);
             let mut ch = self.hw.periph.dma[ch_idx];
@@ -580,12 +650,17 @@ impl NeoGeoPocket {
 
     /// Serialize complete console state into a versioned `forge-state` blob.
     pub fn save_state(&mut self) -> Vec<u8> {
+        self.hw.flush_audio();
         state::save(self)
     }
 
     /// Restore complete console state from a versioned `forge-state` blob.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), String> {
-        state::load(self, bytes)
+        let res = state::load(self, bytes);
+        if res.is_ok() {
+            self.hw.pending_audio_cycles = 0;
+        }
+        res
     }
 }
 

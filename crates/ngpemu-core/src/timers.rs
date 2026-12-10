@@ -339,6 +339,10 @@ pub struct Peripherals {
     pub dma: [MicroDmaChannel; 4],
     /// Clock gear register (`$0080`: divider `1 << (gear & 7).min(4)`).
     pub clock_gear: u8,
+    /// Cached clock divider derived from `clock_gear`.
+    clock_div: u32,
+    /// Cached flag: true if any `inte` byte currently has a pending bit (`0x88`) set.
+    any_pending_irq: bool,
     /// Deterministic BCD RTC.
     pub rtc: Rtc,
     /// Current controller input state (`$00B0`).
@@ -368,6 +372,8 @@ impl Peripherals {
             inte: [0; 12],
             dma: [MicroDmaChannel::default(); 4],
             clock_gear: 0,
+            clock_div: 1,
+            any_pending_irq: false,
             rtc: Rtc::default(),
             input: Input::NONE,
             power_status: 0x02, // Power on, battery good
@@ -380,8 +386,23 @@ impl Peripherals {
     /// Clock divider derived from `$0080` (`1, 2, 4, 8, or 16`).
     #[inline]
     pub const fn clock_divider(&self) -> u32 {
+        self.clock_div
+    }
+
+    /// Recompute cached fields after restoring from a savestate.
+    pub fn refresh_caches(&mut self) {
         let g = self.clock_gear & 0x07;
-        1u32 << if g > 4 { 4 } else { g }
+        self.clock_div = 1u32 << if g > 4 { 4 } else { g };
+        self.recompute_pending_irq();
+    }
+
+    #[inline]
+    fn recompute_pending_irq(&mut self) {
+        let mut any = 0u8;
+        for &b in &self.inte {
+            any |= b;
+        }
+        self.any_pending_irq = (any & 0x88) != 0;
     }
 
     /// Read a byte from the SFR space `$0000..=$00FF`.
@@ -433,11 +454,16 @@ impl Peripherals {
                 let lo_pending = (self.inte[idx] & 0x08) & (val & 0x08);
                 let hi_pending = (self.inte[idx] & 0x80) & (val & 0x80);
                 self.inte[idx] = (val & 0x77) | lo_pending | hi_pending;
+                self.recompute_pending_irq();
             }
             0x7C..=0x7F => {
                 self.dma[a - 0x7C].start_vec = val & 0x1F;
             }
-            0x80 => self.clock_gear = val & 0x07,
+            0x80 => {
+                self.clock_gear = val & 0x07;
+                let g = self.clock_gear;
+                self.clock_div = 1u32 << if g > 4 { 4 } else { g };
+            }
             _ => {}
         }
     }
@@ -478,15 +504,19 @@ impl Peripherals {
     }
 
     /// Assert (latch pending) an interrupt source.
+    #[inline]
     pub fn request_irq(&mut self, src: IrqSource) {
         let (idx, shift) = src.inte_loc();
         self.inte[idx] |= 0x08 << shift;
+        self.any_pending_irq = true;
     }
 
     /// Clear a pending interrupt source.
+    #[inline]
     pub fn clear_irq(&mut self, src: IrqSource) {
         let (idx, shift) = src.inte_loc();
         self.inte[idx] &= !(0x08 << shift);
+        self.recompute_pending_irq();
     }
 
     /// Set the priority level (`0..=6`) of an interrupt source (used by BIOS `VECT_INTLVSET`).
@@ -498,12 +528,8 @@ impl Peripherals {
 
     /// Fast check: true if any interrupt source currently has its pending bit set.
     #[inline]
-    pub fn has_pending_irq(&self) -> bool {
-        let mut any = 0u8;
-        for &b in &self.inte {
-            any |= b;
-        }
-        (any & 0x88) != 0
+    pub const fn has_pending_irq(&self) -> bool {
+        self.any_pending_irq
     }
 
     /// Inspect the highest-priority pending interrupt above or equal to `min_level` (`iff`).

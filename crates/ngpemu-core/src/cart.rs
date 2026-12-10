@@ -142,6 +142,8 @@ pub struct FlashChip {
     base: Vec<u8>,
     /// Live Flash contents (mutable by JEDEC program/erase commands).
     data: Vec<u8>,
+    /// Power-of-two index mask (`data.len().saturating_sub(1)`).
+    mask: usize,
     /// Current JEDEC command state.
     pub state: FlashState,
     /// Toshiba manufacturer ID (`0x98`) and capacity-matched device ID.
@@ -157,6 +159,7 @@ impl FlashChip {
             return Self {
                 base: Vec::new(),
                 data: Vec::new(),
+                mask: 0,
                 state: FlashState::ReadArray,
                 device_id: 0,
                 blocks: Vec::new(),
@@ -175,7 +178,7 @@ impl FlashChip {
         base[..copy_len].copy_from_slice(&raw[..copy_len]);
         let blocks = build_toshiba_blocks(cap);
         let data = base.clone();
-        Self { base, data, state: FlashState::ReadArray, device_id, blocks }
+        Self { base, data, mask: cap - 1, state: FlashState::ReadArray, device_id, blocks }
     }
 
     /// True if a Flash chip is populated on this chip-select line.
@@ -199,21 +202,23 @@ impl FlashChip {
     /// Read a byte from this Flash chip at chip-relative `offset`.
     #[inline]
     pub fn read8(&self, offset: usize) -> u8 {
+        if self.state != FlashState::AutoSelect && !self.data.is_empty() {
+            return self.data[offset & self.mask];
+        }
+        self.read8_slow(offset)
+    }
+
+    #[cold]
+    fn read8_slow(&self, offset: usize) -> u8 {
         if self.data.is_empty() {
             return 0xFF;
         }
-        match self.state {
-            FlashState::AutoSelect => match offset & 0x03 {
-                0 => 0x98,           // Toshiba manufacturer ID
-                1 => self.device_id, // Capacity device ID
-                2 => 0x00,           // Block protection status (unprotected)
-                3 => 0x80,           // Toshiba boot-block status byte
-                _ => unreachable!(),
-            },
-            _ => {
-                let idx = offset & (self.data.len() - 1);
-                self.data[idx]
-            }
+        match offset & 0x03 {
+            0 => 0x98,           // Toshiba manufacturer ID
+            1 => self.device_id, // Capacity device ID
+            2 => 0x00,           // Block protection status (unprotected)
+            3 => 0x80,           // Toshiba boot-block status byte
+            _ => unreachable!(),
         }
     }
 

@@ -264,6 +264,40 @@ struct Z80BusView<'a> {
     comm_byte: &'a mut u8,
     main_irq_requested: &'a mut bool,
     z80_irq_pending: &'a mut bool,
+    dac_active: bool,
+    dac_left: u8,
+    dac_right: u8,
+    sample_acc: &'a mut u64,
+    buffer: &'a mut Vec<i16>,
+    psg_cycle: u64,
+    done_z80: u32,
+    total_z80: u32,
+    done_main: u32,
+    total_main: u32,
+}
+
+impl Z80BusView<'_> {
+    #[inline]
+    fn sync_psg_to(&mut self, at: u64) {
+        let dt_z80 =
+            at.saturating_sub(self.psg_cycle).min(u64::from(self.total_z80 - self.done_z80)) as u32;
+        if dt_z80 > 0 {
+            self.psg_cycle += u64::from(dt_z80);
+            self.done_z80 += dt_z80;
+            let dt_main = (dt_z80 * 2).min(self.total_main - self.done_main);
+            self.done_main += dt_main;
+            advance_psg_and_samples(
+                self.psg,
+                self.dac_active,
+                self.dac_left,
+                self.dac_right,
+                self.sample_acc,
+                self.buffer,
+                dt_main,
+                dt_z80,
+            );
+        }
+    }
 }
 
 impl Z80Bus for Z80BusView<'_> {
@@ -277,11 +311,17 @@ impl Z80Bus for Z80BusView<'_> {
     }
 
     #[inline]
-    fn write(&mut self, address: u16, value: u8, _at: u64) {
+    fn write(&mut self, address: u16, value: u8, at: u64) {
         match address {
             0x0000..=0x0FFF => self.ram[usize::from(address)] = value,
-            0x4000 => self.psg.write_right(value),
-            0x4001 => self.psg.write_left(value),
+            0x4000 => {
+                self.sync_psg_to(at);
+                self.psg.write_right(value);
+            }
+            0x4001 => {
+                self.sync_psg_to(at);
+                self.psg.write_left(value);
+            }
             0x8000 => *self.comm_byte = value,
             0xC000 => *self.main_irq_requested = true,
             _ => {}
@@ -400,42 +440,100 @@ impl Audio {
         let z80_ticks = total >> 1;
         self.main_cycle_rem = total & 1;
 
+        let mut done_z80 = 0u32;
+        let mut done_main = 0u32;
         if self.z80_active && z80_ticks > 0 {
-            let target = self.z80.cycles().wrapping_add(u64::from(z80_ticks));
+            let start = self.z80.cycles();
+            let target = start.wrapping_add(u64::from(z80_ticks));
             let mut view = Z80BusView {
                 ram: &mut self.ram,
                 psg: &mut self.psg,
                 comm_byte: &mut self.comm_byte,
                 main_irq_requested: &mut self.main_irq_requested,
                 z80_irq_pending: &mut self.z80_irq_pending,
+                dac_active: self.dac_active,
+                dac_left: self.dac_left,
+                dac_right: self.dac_right,
+                sample_acc: &mut self.sample_acc,
+                buffer: &mut self.buffer,
+                psg_cycle: start,
+                done_z80: 0,
+                total_z80: z80_ticks,
+                done_main: 0,
+                total_main: main_cycles,
             };
             self.z80.run(&mut view, target);
+            done_z80 = view.done_z80;
+            done_main = view.done_main;
         }
 
-        if z80_ticks > 0 {
-            self.psg.tick(z80_ticks);
+        let rem_z80 = z80_ticks - done_z80;
+        let rem_main = main_cycles - done_main;
+        if rem_z80 > 0 || rem_main > 0 {
+            advance_psg_and_samples(
+                &mut self.psg,
+                self.dac_active,
+                self.dac_left,
+                self.dac_right,
+                &mut self.sample_acc,
+                &mut self.buffer,
+                rem_main,
+                rem_z80,
+            );
         }
+    }
+}
 
-        self.sample_acc += u64::from(main_cycles) * u64::from(SAMPLE_RATE);
-        if self.sample_acc >= MAIN_CLOCK_HZ {
-            self.emit_samples();
+/// Advance the T6W28 PSG and emit 48 kHz stereo samples across `main_cycles`
+/// (with `z80_ticks` PSG input clocks), ticking the PSG up to each individual
+/// 48 kHz sample boundary (128 master cycles = 64 Z80 ticks) so high-frequency
+/// square waves and noise never alias to scanline rate.
+#[allow(clippy::too_many_arguments)]
+fn advance_psg_and_samples(
+    psg: &mut T6w28,
+    dac_active: bool,
+    dac_left: u8,
+    dac_right: u8,
+    sample_acc: &mut u64,
+    buffer: &mut Vec<i16>,
+    mut main_cycles: u32,
+    mut z80_ticks: u32,
+) {
+    let dl = (i32::from(dac_left) - 128) * 64;
+    let dr = (i32::from(dac_right) - 128) * 64;
+    let rate = u64::from(SAMPLE_RATE);
+
+    while main_cycles > 0 {
+        // Master cycles needed to reach the next 48 kHz sample boundary (`MAIN_CLOCK_HZ / SAMPLE_RATE = 128`).
+        let need_acc = MAIN_CLOCK_HZ.saturating_sub(*sample_acc);
+        let need_main = need_acc.div_ceil(rate) as u32;
+        if main_cycles >= need_main {
+            let z_step = (need_main >> 1).min(z80_ticks);
+            if z_step > 0 {
+                psg.tick(z_step);
+                z80_ticks -= z_step;
+            }
+            main_cycles -= need_main;
+            *sample_acc = *sample_acc + u64::from(need_main) * rate - MAIN_CLOCK_HZ;
+            let (l, r) = if dac_active {
+                let (pl, pr) = psg.sample();
+                (
+                    (pl + dl).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                    (pr + dr).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                )
+            } else {
+                (0, 0)
+            };
+            buffer.push(l);
+            buffer.push(r);
+        } else {
+            *sample_acc += u64::from(main_cycles) * rate;
+            main_cycles = 0;
         }
     }
 
-    #[cold]
-    fn emit_samples(&mut self) {
-        while self.sample_acc >= MAIN_CLOCK_HZ {
-            self.sample_acc -= MAIN_CLOCK_HZ;
-            let (mut l, mut r) = if self.dac_active { self.psg.sample() } else { (0, 0) };
-            if self.dac_active {
-                let dl = (i32::from(self.dac_left) - 128) * 64;
-                let dr = (i32::from(self.dac_right) - 128) * 64;
-                l += dl;
-                r += dr;
-            }
-            self.buffer.push(l.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
-            self.buffer.push(r.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
-        }
+    if z80_ticks > 0 {
+        psg.tick(z80_ticks);
     }
 }
 

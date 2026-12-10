@@ -147,6 +147,9 @@ impl Stateful for Peripherals {
         self.rtc.state(io);
         self.input.bits.state(io);
         self.power_status.state(io);
+        if io.loading() {
+            self.refresh_caches();
+        }
     }
 }
 

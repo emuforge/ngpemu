@@ -467,9 +467,13 @@ impl Kge {
         // Apply horizontal window clipping and optional negative/invert flag.
         let win_x_end = win_x.saturating_add(win_w);
         let row = &mut self.framebuffer[row_start..row_start + SCREEN_WIDTH];
-        for x in 0..SCREEN_WIDTH {
-            let c = if x < win_x || x >= win_x_end { oow_color } else { line_col[x] };
-            row[x] = if invert { !c & 0x0FFF } else { c };
+        if win_x == 0 && win_x_end >= SCREEN_WIDTH && !invert {
+            row.copy_from_slice(&line_col);
+        } else {
+            for x in 0..SCREEN_WIDTH {
+                let c = if x < win_x || x >= win_x_end { oow_color } else { line_col[x] };
+                row[x] = if invert { !c & 0x0FFF } else { c };
+            }
         }
     }
 
