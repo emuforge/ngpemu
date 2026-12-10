@@ -1,0 +1,35 @@
+# Audio Subsystem (Z80, T6W28 PSG, and Dual DACs)
+
+Sound on the Neo Geo Pocket and Neo Geo Pocket Color is driven by a dedicated **Zilog Z80** at
+**3.072 MHz** (half the TLCS-900/H clock, implemented via `forge-z80`), a **Toshiba T6W28** stereo
+programmable sound generator, and two 8-bit direct PCM DAC channels accessible from the main CPU.
+
+Implemented in `crates/ngpemu-core/src/audio.rs`.
+
+## Z80 Memory Map and Communication
+
+| Z80 Address | Purpose |
+|---|---|
+| `$0000..=$0FFF` | 4 KiB shared sound RAM (mapped at `$007000..=$007FFF` on TLCS-900/H) |
+| `$4000` | T6W28 right-channel PSG write (tone frequency dividers + right attenuation) |
+| `$4001` | T6W28 left-channel PSG write (noise control + left attenuation) |
+| `$8000` | Shared communication latch (`$00BC` on TLCS-900/H) |
+| `$C000` | Write asserts `INT5` (sound IRQ) on the TLCS-900/H |
+
+On the TLCS-900/H side:
+- `$00B8 = 0x55`: activates the Z80 sound CPU and audio chip; `$00B8 = 0xAA` holds it in reset.
+- `$00B9 = 0x55`: activates the sound DAC / audio mixer output.
+- `$00BA`: writing any value triggers an NMI on the Z80.
+- `$00BC`: reads/writes the shared Z80 communication latch (`$8000`).
+- `$00A2` / `$00A3`: 8-bit unsigned direct PCM DAC outputs (right and left).
+
+## Toshiba T6W28 Stereo PSG
+
+The T6W28 extends the SN76489 with independent left/right 4-bit logarithmic attenuation (2 dB per
+step, `0xF` = silent) across all four channels and an independent noise generator:
+- **Channels 0–2:** 10-bit square-wave tone generators clocked at `3,072,000 / 32 = 96 kHz`
+  (frequency dividers written via `$4000`).
+- **Channel 3:** 16-bit LFSR noise generator (periodic or white noise; rate `/16`, `/32`, `/64`, or
+  tone channel 2 reload, controlled via `$4001`).
+
+PSG channels and direct DAC outputs are mixed into interleaved 48,000 Hz stereo `i16` samples.

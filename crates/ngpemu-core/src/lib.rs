@@ -7,7 +7,11 @@
 //! give the same output on every machine.
 #![forbid(unsafe_code)]
 
+pub mod audio;
+pub mod cart;
 pub mod cpu;
+pub mod kge;
+pub mod timers;
 
 /// What has to be the same for two runs to be the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

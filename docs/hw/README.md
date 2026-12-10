@@ -1,6 +1,9 @@
 # The hardware
 
-A page for each part of the SNK Neo Geo Pocket / Color and each format of its games, such as a processor,
-the picture, sound, cartridges or discs, and controllers. There are none yet. Each
-one says what the part does, how ngpemu emulates it, where its facts are from, and what
-is missing or a guess. Add it to `SUMMARY.md`, and list it here.
+Hardware subsystems and formats of the SNK Neo Geo Pocket and Neo Geo Pocket Color:
+
+- [Toshiba TLCS-900/H CPU](cpu.md)
+- [Cartridges and JEDEC NOR Flash](cartridge.md)
+- [K1GE and K2GE Display Processor](kge.md)
+- [Audio Subsystem (Z80, T6W28 PSG, and Dual DACs)](audio.md)
+- [On-Chip Peripherals, Timers, MicroDMA, and RTC](peripherals.md)

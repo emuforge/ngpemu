@@ -9,5 +9,9 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 
+[dependencies]
+forge-state.workspace = true
+forge-z80.workspace = true
+
 [lints]
 workspace = true
