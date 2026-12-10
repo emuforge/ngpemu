@@ -831,5 +831,18 @@ mod tests {
         // $0073 (inte[3]): low nibble is INTT0, high nibble is INTT1.
         assert_eq!(ngp.hw.periph.inte[3] & 0x07, 3);
         assert_eq!((ngp.hw.periph.inte[3] >> 4) & 0x07, 0);
+
+        // VECT_INTLVSET with RC3 = 0 (INT0) and RB3 = 0 must NOT disable VBlank (INT4).
+        ngp.cpu.write_r8_ext(0x35, 0);
+        ngp.cpu.write_r8_ext(0x34, 0);
+        ngp.hw.bios.exec_syscall(
+            0x04,
+            &mut ngp.cpu,
+            &mut ngp.hw.ram,
+            &mut ngp.hw.kge,
+            &mut ngp.hw.periph,
+            &mut ngp.hw.cart,
+        );
+        assert_eq!(ngp.hw.periph.inte[1] & 0x07, 4);
     }
 }

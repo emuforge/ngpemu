@@ -383,7 +383,7 @@ impl Bios {
 
 fn irq_from_bios_code(code: u8) -> Option<IrqSource> {
     match code {
-        0x00 => Some(IrqSource::VBlank),
+        // 0x00 is INT0 (RTC/Power at $0070 low nibble); VBlank (INT4) is kept at level 4 by BIOS.
         0x01 => Some(IrqSource::Sound),
         0x02 => Some(IrqSource::Timer0),
         0x03 => Some(IrqSource::Timer1),
