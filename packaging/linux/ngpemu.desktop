@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ngpemu
+Comment=SNK Neo Geo Pocket and Neo Geo Pocket Color emulator
+Exec=ngpemu %f
+Icon=ngpemu
+Terminal=false
+Categories=Game;Emulator;
