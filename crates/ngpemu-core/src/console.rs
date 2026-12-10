@@ -845,4 +845,21 @@ mod tests {
         );
         assert_eq!(ngp.hw.periph.inte[1] & 0x07, 4);
     }
+
+    #[test]
+    fn bios_handoff_enables_k2ge_bg_color_and_populates_kana_sysfont() {
+        let rom = make_bootable_rom();
+        let ngp = NeoGeoPocket::load(&rom).unwrap();
+        // K2GE background color register ($8118) is enabled at index 0 with white default ($83E0 = 0x0FFF).
+        assert_eq!(ngp.hw.kge.vram[0x0118], 0x80);
+        assert_eq!(u16::from_le_bytes([ngp.hw.kge.vram[0x03E0], ngp.hw.kge.vram[0x03E1]]), 0x0FFF);
+        // Built-in system font populates hiragana (0x91 = あ, 0xE0 = た) and katakana (0xB1 = ア, 0xDE = ゛).
+        for tile in [0x41usize, 0x91, 0xB1, 0xDE, 0xE0, 0xFD] {
+            let base = 0x2000 + tile * 16;
+            assert!(
+                ngp.hw.kge.vram[base..base + 16].iter().any(|&b| b != 0),
+                "expected non-empty sysfont glyph at tile 0x{tile:02X}"
+            );
+        }
+    }
 }
