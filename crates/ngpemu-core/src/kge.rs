@@ -234,9 +234,18 @@ impl Kge {
     }
 
     /// Advance the KGE by `cycles` TLCS-900/H clock cycles.
+    #[inline]
     pub fn tick(&mut self, cycles: u32) -> KgeEvents {
-        let mut events = KgeEvents::default();
         self.line_cycles += cycles;
+        if self.line_cycles < CYCLES_PER_SCANLINE {
+            return KgeEvents::default();
+        }
+        self.tick_slow()
+    }
+
+    #[cold]
+    fn tick_slow(&mut self) -> KgeEvents {
+        let mut events = KgeEvents::default();
         while self.line_cycles >= CYCLES_PER_SCANLINE {
             self.line_cycles -= CYCLES_PER_SCANLINE;
             if (self.scanline as usize) < SCREEN_HEIGHT {
@@ -331,10 +340,12 @@ impl Kge {
             let ty = py >> 3;
             let fine_y = py & 7;
 
-            for x in 0..SCREEN_WIDTH {
+            let mut x = 0usize;
+            while x < SCREEN_WIDTH {
                 let px = (x + sx) & 0xFF;
                 let tx = px >> 3;
-                let fine_x = px & 7;
+                let start_fine = px & 7;
+                let count = (8 - start_fine).min(SCREEN_WIDTH - x);
                 let entry_off = map_base + ((ty << 5) | tx) * 2;
                 let lo = self.vram[entry_off];
                 let hi = self.vram[entry_off + 1];
@@ -342,22 +353,35 @@ impl Kge {
                 let hflip = (hi & 0x80) != 0;
                 let vflip = (hi & 0x40) != 0;
                 let row_in_tile = if vflip { 7 - fine_y } else { fine_y };
-                let col_in_tile = if hflip { 7 - fine_x } else { fine_x };
                 let tile_off = 0x2000 + tile_id * 16 + row_in_tile * 2;
                 let word = u16::from_le_bytes([self.vram[tile_off], self.vram[tile_off + 1]]);
-                let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
-                if c_idx != 0 {
-                    let c = if color_mode {
-                        let pal = usize::from((hi >> 1) & 0x0F);
-                        self.read_vram16(k2_pal_base + pal * 8 + c_idx * 2) & 0x0FFF
+                if word != 0 {
+                    if color_mode {
+                        let pal_off = k2_pal_base + usize::from((hi >> 1) & 0x0F) * 8;
+                        for k in 0..count {
+                            let fine_x = start_fine + k;
+                            let col_in_tile = if hflip { 7 - fine_x } else { fine_x };
+                            let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
+                            if c_idx != 0 {
+                                line_col[x + k] = self.read_vram16(pal_off + c_idx * 2) & 0x0FFF;
+                                line_prio[x + k] = prio;
+                            }
+                        }
                     } else {
-                        let pal = usize::from((hi >> 5) & 0x01);
-                        let shade = self.vram[k1_pal_base + pal * 4 + c_idx];
-                        self.mono_palette.shade_to_bgr12(shade)
-                    };
-                    line_col[x] = c;
-                    line_prio[x] = prio;
+                        let pal_off = k1_pal_base + usize::from((hi >> 5) & 0x01) * 4;
+                        for k in 0..count {
+                            let fine_x = start_fine + k;
+                            let col_in_tile = if hflip { 7 - fine_x } else { fine_x };
+                            let c_idx = ((word >> (14 - col_in_tile * 2)) & 0x03) as usize;
+                            if c_idx != 0 {
+                                let shade = self.vram[pal_off + c_idx];
+                                line_col[x + k] = self.mono_palette.shade_to_bgr12(shade);
+                                line_prio[x + k] = prio;
+                            }
+                        }
+                    }
                 }
+                x += count;
             }
         }
 
@@ -406,6 +430,9 @@ impl Kge {
             let row_in_tile = if vflip { 7 - usize::from(dy) } else { usize::from(dy) };
             let tile_off = 0x2000 + tile_id * 16 + row_in_tile * 2;
             let word = u16::from_le_bytes([self.vram[tile_off], self.vram[tile_off + 1]]);
+            if word == 0 {
+                continue;
+            }
             let draw_x = sx.wrapping_add(po_x);
 
             let k2_pal = usize::from(self.vram[0x0C00 + i] & 0x0F);

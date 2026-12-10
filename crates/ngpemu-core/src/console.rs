@@ -60,8 +60,16 @@ impl Hardware {
     /// Read a byte from the 24-bit TLCS-900/H address space.
     #[inline]
     pub fn read8(&self, addr: u32) -> u8 {
-        match addr & ADDR_MASK {
-            0x0000_0000..=0x0000_00FF => match addr & 0xFF {
+        let a = addr & ADDR_MASK;
+        if (0x0020_0000..=0x003F_FFFF).contains(&a) {
+            return self.cart.read_cs0(a - 0x0020_0000);
+        }
+        if (0x0000_4000..=0x0000_6FFF).contains(&a) {
+            return self.ram[(a - 0x4000) as usize];
+        }
+        match a {
+            0x0000_8000..=0x0000_BFFF => self.kge.read8((a - 0x8000) as usize),
+            0x0000_0000..=0x0000_00FF => match a & 0xFF {
                 0xA2 => self.audio.dac_right,
                 0xA3 => self.audio.dac_left,
                 0xB8 => {
@@ -79,14 +87,11 @@ impl Hardware {
                     }
                 }
                 0xBC => self.audio.comm_byte,
-                _ => self.periph.read_sfr(addr),
+                _ => self.periph.read_sfr(a),
             },
-            0x0000_4000..=0x0000_6FFF => self.ram[(addr - 0x4000) as usize],
-            0x0000_7000..=0x0000_7FFF => self.audio.ram[(addr - 0x7000) as usize],
-            0x0000_8000..=0x0000_BFFF => self.kge.read8((addr - 0x8000) as usize),
-            0x0020_0000..=0x003F_FFFF => self.cart.read_cs0(addr - 0x0020_0000),
-            0x0080_0000..=0x009F_FFFF => self.cart.read_cs1(addr - 0x0080_0000),
-            0x00FF_0000..=0x00FF_FFFF => self.bios.read8(addr - 0x00FF_0000),
+            0x0000_7000..=0x0000_7FFF => self.audio.ram[(a - 0x7000) as usize],
+            0x0080_0000..=0x009F_FFFF => self.cart.read_cs1(a - 0x0080_0000),
+            0x00FF_0000..=0x00FF_FFFF => self.bios.read8(a - 0x00FF_0000),
             _ => 0xFF,
         }
     }
@@ -94,9 +99,15 @@ impl Hardware {
     /// Write a byte to the 24-bit TLCS-900/H address space.
     #[inline]
     pub fn write8(&mut self, addr: u32, val: u8) {
-        match addr & ADDR_MASK {
+        let a = addr & ADDR_MASK;
+        if (0x0000_4000..=0x0000_6FFF).contains(&a) {
+            self.ram[(a - 0x4000) as usize] = val;
+            return;
+        }
+        match a {
+            0x0000_8000..=0x0000_BFFF => self.kge.write8((a - 0x8000) as usize, val),
             0x0000_0000..=0x0000_00FF => {
-                match addr & 0xFF {
+                match a & 0xFF {
                     0xA2 => self.audio.dac_right = val,
                     0xA3 => self.audio.dac_left = val,
                     0xB8 => self.audio.write_dac_ctrl(val),
@@ -105,13 +116,11 @@ impl Hardware {
                     0xBC => self.audio.comm_byte = val,
                     _ => {}
                 }
-                self.periph.write_sfr(addr, val);
+                self.periph.write_sfr(a, val);
             }
-            0x0000_4000..=0x0000_6FFF => self.ram[(addr - 0x4000) as usize] = val,
-            0x0000_7000..=0x0000_7FFF => self.audio.ram[(addr - 0x7000) as usize] = val,
-            0x0000_8000..=0x0000_BFFF => self.kge.write8((addr - 0x8000) as usize, val),
-            0x0020_0000..=0x003F_FFFF => self.cart.write_cs0(addr - 0x0020_0000, val),
-            0x0080_0000..=0x009F_FFFF => self.cart.write_cs1(addr - 0x0080_0000, val),
+            0x0000_7000..=0x0000_7FFF => self.audio.ram[(a - 0x7000) as usize] = val,
+            0x0020_0000..=0x003F_FFFF => self.cart.write_cs0(a - 0x0020_0000, val),
+            0x0080_0000..=0x009F_FFFF => self.cart.write_cs1(a - 0x0080_0000, val),
             _ => {}
         }
     }
@@ -160,8 +169,74 @@ impl Bus for Hardware {
     }
 
     #[inline]
+    fn read16(&mut self, addr: u32) -> u16 {
+        let a = addr & ADDR_MASK;
+        if (0x0020_0000..=0x003F_FFFE).contains(&a)
+            && let Some(v) = self.cart.read_cs0_u16_fast(a - 0x0020_0000)
+        {
+            return v;
+        }
+        if (0x0000_4000..=0x0000_6FFE).contains(&a) {
+            let off = (a - 0x4000) as usize;
+            return u16::from_le_bytes([self.ram[off], self.ram[off + 1]]);
+        }
+        let lo = u16::from(Hardware::read8(self, a));
+        let hi = u16::from(Hardware::read8(self, a.wrapping_add(1)));
+        lo | (hi << 8)
+    }
+
+    #[inline]
+    fn read32(&mut self, addr: u32) -> u32 {
+        let a = addr & ADDR_MASK;
+        if (0x0020_0000..=0x003F_FFFC).contains(&a)
+            && let Some(v) = self.cart.read_cs0_u32_fast(a - 0x0020_0000)
+        {
+            return v;
+        }
+        if (0x0000_4000..=0x0000_6FFC).contains(&a) {
+            let off = (a - 0x4000) as usize;
+            return u32::from_le_bytes([
+                self.ram[off],
+                self.ram[off + 1],
+                self.ram[off + 2],
+                self.ram[off + 3],
+            ]);
+        }
+        let lo = u32::from(self.read16(a));
+        let hi = u32::from(self.read16(a.wrapping_add(2)));
+        lo | (hi << 16)
+    }
+
+    #[inline]
     fn write8(&mut self, addr: u32, val: u8) {
         Hardware::write8(self, addr, val);
+    }
+
+    #[inline]
+    fn write16(&mut self, addr: u32, val: u16) {
+        let a = addr & ADDR_MASK;
+        if (0x0000_4000..=0x0000_6FFE).contains(&a) {
+            let off = (a - 0x4000) as usize;
+            let b = val.to_le_bytes();
+            self.ram[off] = b[0];
+            self.ram[off + 1] = b[1];
+            return;
+        }
+        Hardware::write8(self, a, val as u8);
+        Hardware::write8(self, a.wrapping_add(1), (val >> 8) as u8);
+    }
+
+    #[inline]
+    fn write32(&mut self, addr: u32, val: u32) {
+        let a = addr & ADDR_MASK;
+        if (0x0000_4000..=0x0000_6FFC).contains(&a) {
+            let off = (a - 0x4000) as usize;
+            let b = val.to_le_bytes();
+            self.ram[off..off + 4].copy_from_slice(&b);
+            return;
+        }
+        self.write16(a, val as u16);
+        self.write16(a.wrapping_add(2), (val >> 16) as u16);
     }
 
     #[inline]

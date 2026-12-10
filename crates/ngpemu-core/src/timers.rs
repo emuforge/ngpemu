@@ -489,12 +489,27 @@ impl Peripherals {
         self.inte[idx] = (self.inte[idx] & !mask) | ((level & 0x07) << shift);
     }
 
+    /// Fast check: true if any interrupt source currently has its pending bit set.
+    #[inline]
+    pub fn has_pending_irq(&self) -> bool {
+        let mut any = 0u8;
+        for &b in &self.inte {
+            any |= b;
+        }
+        (any & 0x88) != 0
+    }
+
     /// Inspect the highest-priority pending interrupt above or equal to `min_level` (`iff`).
     /// Returns `(source, priority_level)` if one is ready.
+    #[inline]
     pub fn highest_pending_irq(&self, min_level: u8) -> Option<(IrqSource, u8)> {
-        if min_level >= 7 {
+        if min_level >= 7 || !self.has_pending_irq() {
             return None;
         }
+        self.highest_pending_irq_slow(min_level)
+    }
+
+    fn highest_pending_irq_slow(&self, min_level: u8) -> Option<(IrqSource, u8)> {
         let mut best: Option<(IrqSource, u8)> = None;
         for src in IrqSource::ALL {
             let (idx, shift) = src.inte_loc();
@@ -540,10 +555,19 @@ impl Peripherals {
 
     /// Advance prescaled timers `T0`–`T3` by `cycles` TLCS-900/H cycles.
     /// Returns `true` if Timer 3 overflowed (connected to Z80 `/INT` on NGP).
+    #[inline]
     pub fn tick_timers(&mut self, cycles: u32) -> bool {
         let prev = self.prescaler;
         let next = prev.wrapping_add(cycles);
         self.prescaler = next;
+        let t1_ticks = (next >> 5).wrapping_sub(prev >> 5);
+        if t1_ticks == 0 || (self.trun & 0x0F) == 0 {
+            return false;
+        }
+        self.tick_timers_slow(prev, next, t1_ticks)
+    }
+
+    fn tick_timers_slow(&mut self, prev: u32, next: u32, t1_ticks: u32) -> bool {
         let mut t3_ovf = false;
 
         // TMP95C061F prescaler taps (from 6.144 MHz):
@@ -551,7 +575,6 @@ impl Peripherals {
         // T4  = /128  (bit 7 transitions)
         // T16 = /512  (bit 9 transitions)
         // T256 = /8192 (bit 13 transitions)
-        let t1_ticks = (next >> 5).wrapping_sub(prev >> 5);
         let t4_ticks = (next >> 7).wrapping_sub(prev >> 7);
         let t16_ticks = (next >> 9).wrapping_sub(prev >> 9);
         let t256_ticks = (next >> 13).wrapping_sub(prev >> 13);

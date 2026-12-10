@@ -170,8 +170,16 @@ impl T6w28 {
     }
 
     /// Advance the PSG by `z80_cycles` T-states.
+    #[inline]
     pub fn tick(&mut self, z80_cycles: u32) {
         self.psg_div += z80_cycles;
+        if self.psg_div >= 32 {
+            self.tick_slow();
+        }
+    }
+
+    #[cold]
+    fn tick_slow(&mut self) {
         while self.psg_div >= 32 {
             self.psg_div -= 32;
             self.step_tick();
@@ -374,6 +382,7 @@ impl Audio {
     }
 
     /// Advance Z80, T6W28, and sample output by `main_cycles` TLCS-900/H cycles.
+    #[inline]
     pub fn tick(&mut self, main_cycles: u32) {
         let total = self.main_cycle_rem + main_cycles;
         let z80_ticks = total >> 1;
@@ -396,6 +405,13 @@ impl Audio {
         }
 
         self.sample_acc += u64::from(main_cycles) * u64::from(SAMPLE_RATE);
+        if self.sample_acc >= MAIN_CLOCK_HZ {
+            self.emit_samples();
+        }
+    }
+
+    #[cold]
+    fn emit_samples(&mut self) {
         while self.sample_acc >= MAIN_CLOCK_HZ {
             self.sample_acc -= MAIN_CLOCK_HZ;
             let (mut l, mut r) = if self.dac_active { self.psg.sample() } else { (0, 0) };

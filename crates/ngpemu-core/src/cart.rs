@@ -422,6 +422,37 @@ impl Cartridge {
         self.cs0.read8(offset as usize)
     }
 
+    /// Fast little-endian 16-bit read from CS0 when in `ReadArray` mode.
+    #[inline]
+    pub fn read_cs0_u16_fast(&self, offset: u32) -> Option<u16> {
+        if self.cs0.state == FlashState::ReadArray && !self.cs0.data.is_empty() {
+            let mask = self.cs0.data.len() - 1;
+            let idx = (offset as usize) & mask;
+            if idx < mask {
+                return Some(u16::from_le_bytes([self.cs0.data[idx], self.cs0.data[idx + 1]]));
+            }
+        }
+        None
+    }
+
+    /// Fast little-endian 32-bit read from CS0 when in `ReadArray` mode.
+    #[inline]
+    pub fn read_cs0_u32_fast(&self, offset: u32) -> Option<u32> {
+        if self.cs0.state == FlashState::ReadArray && !self.cs0.data.is_empty() {
+            let mask = self.cs0.data.len() - 1;
+            let idx = (offset as usize) & mask;
+            if idx + 3 <= mask {
+                return Some(u32::from_le_bytes([
+                    self.cs0.data[idx],
+                    self.cs0.data[idx + 1],
+                    self.cs0.data[idx + 2],
+                    self.cs0.data[idx + 3],
+                ]));
+            }
+        }
+        None
+    }
+
     /// Write a byte to CS0 (`$200000..=$3FFFFF`).
     #[inline]
     pub fn write_cs0(&mut self, offset: u32, val: u8) {
