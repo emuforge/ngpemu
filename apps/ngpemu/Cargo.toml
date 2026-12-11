@@ -13,9 +13,11 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["activity"]
+default = ["activity", "lcd"]
 activity = []
+lcd = ["dep:forge-extra-lcd"]
 
 [dependencies]
 forge-app.workspace = true
+forge-extra-lcd = { workspace = true, optional = true }
 ngpemu-core = { path = "../../crates/ngpemu-core" }

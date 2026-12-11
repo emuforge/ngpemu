@@ -33,6 +33,10 @@ pub enum MonoPalette {
     Green = 2,
     /// Cool blue-tinted palette (NGPC "Blue" mono preset).
     Blue = 3,
+    /// Warm amber monochrome LCD palette.
+    Amber = 4,
+    /// Classic reflective olive-green monochrome LCD palette.
+    Olive = 5,
 }
 
 impl MonoPalette {
@@ -42,6 +46,8 @@ impl MonoPalette {
             1 => Self::Red,
             2 => Self::Green,
             3 => Self::Blue,
+            4 => Self::Amber,
+            5 => Self::Olive,
             _ => Self::Grayscale,
         }
     }
@@ -69,6 +75,18 @@ impl MonoPalette {
                 let r = (v * 9) / 15;
                 let g = (v * 11) / 15;
                 let b = v;
+                (b << 8) | (g << 4) | r
+            }
+            Self::Amber => {
+                let r = v;
+                let g = (v * 11) / 15;
+                let b = (v * 3) / 15;
+                (b << 8) | (g << 4) | r
+            }
+            Self::Olive => {
+                let r = (v * 11) / 15;
+                let g = (v * 13) / 15;
+                let b = (v * 5) / 15;
                 (b << 8) | (g << 4) | r
             }
         }

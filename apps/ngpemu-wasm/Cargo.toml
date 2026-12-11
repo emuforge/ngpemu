@@ -17,5 +17,5 @@ name = "ngpemu_wasm"
 crate-type = ["cdylib"]
 
 [dependencies]
-ngpemu = { path = "../ngpemu", default-features = false }
+ngpemu = { path = "../ngpemu", default-features = false, features = ["lcd"] }
 forge-wasm.workspace = true
