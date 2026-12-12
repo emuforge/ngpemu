@@ -1,0 +1,74 @@
+version = 1
+emulator = "ngpemu"
+viewbox = [400, 260]
+
+[[control]]
+id = "up"
+label = "Stick Up"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.220
+y = 0.431
+r = 0.028
+analog = false
+
+[[control]]
+id = "down"
+label = "Stick Down"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.220
+y = 0.600
+r = 0.028
+analog = false
+
+[[control]]
+id = "left"
+label = "Stick Left"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.165
+y = 0.515
+r = 0.028
+analog = false
+
+[[control]]
+id = "right"
+label = "Stick Right"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.275
+y = 0.515
+r = 0.028
+analog = false
+
+[[control]]
+id = "a"
+label = "A"
+group = "face"
+shape = "circle"
+x = 0.745
+y = 0.585
+r = 0.038
+analog = false
+
+[[control]]
+id = "b"
+label = "B"
+group = "face"
+shape = "circle"
+x = 0.840
+y = 0.508
+r = 0.038
+analog = false
+
+[[control]]
+id = "option"
+label = "Option"
+group = "center"
+shape = "pill"
+x = 0.785
+y = 0.277
+w = 0.085
+h = 0.054
+analog = false

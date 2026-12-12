@@ -18,4 +18,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ngpemu = { path = "../ngpemu", default-features = false, features = ["lcd"] }
+ngpemu-core = { path = "../../crates/ngpemu-core" }
+forge-c.workspace = true
 forge-libretro.workspace = true

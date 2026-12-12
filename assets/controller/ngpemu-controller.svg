@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 260" aria-label="Neo Geo Pocket handheld controller">
+  <defs>
+    <linearGradient id="ngpShell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#313B4B"/>
+      <stop offset="100%" stop-color="#1A2230"/>
+    </linearGradient>
+    <linearGradient id="ngpBezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141A24"/>
+      <stop offset="100%" stop-color="#0D1119"/>
+    </linearGradient>
+    <linearGradient id="ngpLcd" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3A4754"/>
+      <stop offset="100%" stop-color="#27313C"/>
+    </linearGradient>
+  </defs>
+  <!-- Top cartridge slot detail -->
+  <rect x="148" y="24" width="104" height="10" rx="3" fill="#475569" stroke="#94A3B8" stroke-width="1.5"/>
+  <!-- Outer Neo Geo Pocket / Color sculpted handheld body -->
+  <path d="M74 32 H326 C352 32 366 48 366 76 V176 C366 208 346 228 312 228 H274 C252 228 242 220 200 220 C158 220 148 228 126 228 H88 C54 228 34 208 34 176 V76 C34 48 48 32 74 32 Z" fill="url(#ngpShell)" stroke="#CBD5E1" stroke-width="2"/>
+  <!-- Subtle molded side grip contour -->
+  <path d="M68 42 H332 C348 42 356 54 356 76 V176 C356 200 340 218 312 218 H272 C252 218 242 210 200 210 C158 210 148 218 128 218 H88 C60 218 44 200 44 176 V76 C44 54 52 42 68 42 Z" fill="none" stroke="#475569" stroke-width="1.2"/>
+  <!-- Decorative top-left power button & LED indicator -->
+  <circle cx="72" cy="64" r="6" fill="#252E3C" stroke="#64748B" stroke-width="1.4"/>
+  <circle cx="118" cy="64" r="3" fill="#EF4444" opacity="0.85"/>
+  <!-- Center near-square LCD bezel and display (160x152 proportion) -->
+  <rect x="134" y="46" width="132" height="148" rx="10" fill="url(#ngpBezel)" stroke="#64748B" stroke-width="1.6"/>
+  <rect x="148" y="60" width="104" height="106" rx="4" fill="url(#ngpLcd)" stroke="#475569" stroke-width="1.4"/>
+  <!-- Decorative thin chin accent below LCD -->
+  <rect x="166" y="176" width="68" height="6" rx="3" fill="#334155"/>
+  <!-- Left iconic 8-way microswitch thumbstick -->
+  <circle cx="88" cy="134" r="32" fill="#121822" stroke="#94A3B8" stroke-width="1.8"/>
+  <!-- Octagonal clicky microswitch gate inside dish -->
+  <polygon points="88,107 107,115 115,134 107,153 88,161 69,153 61,134 69,115" fill="#1C2432" stroke="#64748B" stroke-width="1.3"/>
+  <!-- Thumbstick cap with cross grip ribs -->
+  <circle cx="88" cy="134" r="16" fill="#2D3748" stroke="#CBD5E1" stroke-width="1.8"/>
+  <circle cx="88" cy="134" r="10" fill="#1E2634" stroke="#64748B" stroke-width="1.2"/>
+  <line x1="88" y1="120" x2="88" y2="127" stroke="#94A3B8" stroke-width="1.5"/>
+  <line x1="88" y1="141" x2="88" y2="148" stroke="#94A3B8" stroke-width="1.5"/>
+  <line x1="74" y1="134" x2="81" y2="134" stroke="#94A3B8" stroke-width="1.5"/>
+  <line x1="95" y1="134" x2="102" y2="134" stroke="#94A3B8" stroke-width="1.5"/>
+  <!-- Top-right Option pill button -->
+  <rect x="297" y="65" width="34" height="14" rx="7" fill="#334155" stroke="#CBD5E1" stroke-width="1.6"/>
+  <!-- Right face buttons A (lower-left) and B (upper-right) -->
+  <circle cx="298" cy="152" r="15" fill="#2563EB" stroke="#93C5FD" stroke-width="1.8"/>
+  <circle cx="336" cy="132" r="15" fill="#DC2626" stroke="#FCA5A5" stroke-width="1.8"/>
+  <!-- Circular speaker grille below A/B -->
+  <circle cx="316" cy="192" r="2" fill="#64748B"/>
+  <circle cx="324" cy="192" r="2" fill="#64748B"/>
+  <circle cx="332" cy="192" r="2" fill="#64748B"/>
+  <circle cx="312" cy="199" r="2" fill="#64748B"/>
+  <circle cx="320" cy="199" r="2" fill="#64748B"/>
+  <circle cx="328" cy="199" r="2" fill="#64748B"/>
+  <circle cx="336" cy="199" r="2" fill="#64748B"/>
+  <circle cx="316" cy="206" r="2" fill="#64748B"/>
+  <circle cx="324" cy="206" r="2" fill="#64748B"/>
+  <circle cx="332" cy="206" r="2" fill="#64748B"/>
+</svg>
