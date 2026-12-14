@@ -1,32 +1,40 @@
 # Status
 
 What works today, and what does not. [Roadmap](../ROADMAP.md) says what comes next. What games do
-on `ngpemu` belongs in its compatibility database on `emuforge.org`, and never here.
+on ngpemu belongs in the
+[compatibility database](https://emuforge.org/emulators/ngpemu/compatibility/), never here.
 
 ## The console
 
-| Subsystem | State | Details |
+| Subsystem | Crate | State |
 |---|---|---|
-| Toshiba TLCS-900/H CPU | done | Full 8/16/32-bit ISA, 4 register banks, extended/post-inc/pre-dec/indexed addressing, bit/block/multiply/divide/DAA instructions, clock gear (`$0080`), interrupts. |
-| Memory, cartridges & Flash saves | done | 24-bit bus, CS0/CS1 ROM mapping up to 4 MiB, Toshiba/AMD JEDEC NOR Flash erase/program state machine, non-destructive 4 KiB `NGPF` save overlay. |
-| Timers, microDMA, interrupts & RTC | done | TMP95C061F timers `T0`–`T3` with `TI0` HBlank clock, `TO3` -> Z80 `/INT`, 4 microDMA channels, interrupt priority controller, deterministic BCD RTC. |
-| Display (K1GE / K2GE) | done | 160×152 scanline renderer, 2 scroll planes, 64 sprites with H/V chaining, display window, 12-bit K2GE color + 4 selectable K1GE monochrome palettes. |
-| Audio (Z80 + T6W28 + DACs) | done | `forge-z80` at 3.072 MHz, 4 KiB shared RAM, stereo T6W28 PSG, dual direct 8-bit PCM DACs, 48 kHz stereo mixer. |
-| Built-in BIOS replacement | done | Direct cartridge boot hand-off (including K2GE background color defaults), Flash chip descriptors (`$6C58..$6C5B`), system variables (`$6F80..$6FFF`), original 8×8 ASCII and Japanese kana font (`0x00..=0xFF`), interrupt trampolines, and `SWI 1` / `$FFFE00..$FFFE6B` system calls. |
-| Savestates | done | Versioned `forge-state` (`NGPSTATE` v1) covering full CPU, RAM, KGE, timers/DMA/RTC, Z80/T6W28 audio, and Flash state/overlay with corruption checks and `steady` verification. |
-| Serial / link port | planned | Stubbed cleanly as no link partner present (`VECT_COMGETDATA` returns `COM_BUF_EMPTY`); two-console and Dreamcast link deferred to a later milestone. |
+| Toshiba TLCS-900/H CPU | `crates/ngpemu-core` (`cpu.rs`) | Done: full 8/16/32-bit ISA, 4 register banks, extended/post-inc/pre-dec/indexed addressing, bit/block/multiply/divide/DAA instructions, clock gear (`$0080`), interrupts |
+| Memory, cartridges, and Flash saves | `crates/ngpemu-core` (`cart.rs`) | Done: 24-bit bus, CS0/CS1 ROM mapping up to 4 MiB, Toshiba/AMD JEDEC NOR Flash erase/program state machine, non-destructive 4 KiB `NGPF` save overlay |
+| Timers, microDMA, interrupts, and RTC | `crates/ngpemu-core` (`timers.rs`) | Done: TMP95C061F timers `T0` to `T3` with `TI0` HBlank clock, `TO3`/`TFF3` -> Z80 `/INT`, 4 microDMA channels, interrupt priority controller, deterministic BCD RTC |
+| Display (K1GE / K2GE) | `crates/ngpemu-core` (`kge.rs`) | Done: `160x152` scanline renderer, 2 scroll planes, 64 sprites with H/V chaining, display window, 12-bit K2GE color + 6 selectable K1GE monochrome palettes |
+| Audio (Z80 + T6W28 + DACs) | `crates/ngpemu-core` (`audio.rs`) + `forge-z80` | Done: 3.072 MHz Z80, 4 KiB shared RAM, stereo T6W28 PSG (15-bit LFSR noise), dual 8-bit direct PCM DACs, 48 kHz stereo/mono mixer with lazy catch-up |
+| Built-in BIOS replacement | `crates/ngpemu-core` (`bios.rs`) | Done: direct cartridge boot hand-off (including K2GE background color defaults), Flash chip descriptors (`$6C58..$6C5B`), system variables (`$6F80..$6FFF`), original 8x8 ASCII and Japanese kana font (`0x00..=0xFF`), interrupt trampolines, and `SWI 1` / `$FFFE00..$FFFE6B` system calls |
+| Savestates and determinism | `crates/ngpemu-core` (`state.rs`) | Done: versioned `forge-state` (`CPU `, `MEM `, `KGE `, `AUDI`, `TIMR`, `CART`) with atomic clone-and-validate loading and `steady` verification ([Savestates](savestates.md)) |
+| Serial / link port | `crates/ngpemu-core` (`bios.rs`) | Planned: stubbed cleanly as no link partner present (`VECT_COMGETDATA` returns `COM_BUF_EMPTY`); two-console and Dreamcast link deferred to a later milestone |
 
 ## The app
 
-- **Standalone (`apps/ngpemu`):** built on `forge-app` with `.ngp`/`.ngc`/`.npc`/`.zip` loading,
-  48 kHz audio, keyboard/gamepad controls, `forge-menu` overlay, model/language/monochrome-palette
-  settings, and automatic battery save persistence.
-- **Libretro (`apps/ngpemu-libretro`):** `forge-libretro` dynamic library core over `ngpemu::CORE`.
-- **WebAssembly (`apps/ngpemu-wasm`):** `forge-wasm` browser target over `ngpemu::CORE`.
-- **Compatibility lab (`apps/ngpemu-lab`):** `forge-sweep` harness with the 113-release retail
-  NGP/NGPC catalog (`games.tsv`), supporting `identify`, `steady`, `sweep`, `summary`, and `pack`.
-- **Developer CLI (`apps/ngpemu-dev`):** headless `run`, `core`, `verify`, `reload`, `shot`, `wav`,
-  `diag`, and `trace` commands, plus optional `--features firmware` for real-BIOS boundary testing.
+- **Standalone (`apps/ngpemu`):** Desktop and mobile app over `forge-app` for Linux (x86-64 and
+  arm64, glibc and musl), macOS (universal), iOS (arm64), Windows (x86-64), and Android (arm64);
+  `.ngp`/`.ngc`/`.npc`/`.zip` loading, 48 kHz audio, keyboard/gamepad controls, menu overlay, core
+  settings (`Console Model`, `System Language`, `Monochrome Palette`, `Audio Output`), default-built
+  `forge-extra-lcd` options (`LCD Color Correction`, `Dark Filter`, `Frame Blending`), automatic
+  `NGPF` Flash save persistence, ten savestate slots, `--control`, and `--core`.
+- **Libretro and `forge-c` (`apps/ngpemu-libretro`):** Dual-export `cdylib` exposing both `retro_*`
+  (`forge-libretro`) and `emuforge_*` (`forge-c` v0.2) over `ngpemu::CORE`, with embedded NGP
+  controller SVG/layout, icon, and cartridge header identification.
+- **WebAssembly (`apps/ngpemu-wasm`):** Zero-import `wasm32-unknown-unknown` core via `forge-wasm`
+  over `ngpemu::CORE`.
+- **Compatibility lab (`apps/ngpemu-lab`):** `forge-sweep` harness with the retail NGP/NGPC
+  catalog (`games.tsv`), supporting `identify`, `steady`, `sweep`, `summary`, and `pack`.
+- **Developer CLI (`apps/ngpemu-dev`):** Headless `run`, `core`, `verify`, `reload`, `shot`, `wav`,
+  `diag`, and `trace` commands, plus optional `--features firmware` (`--firmware PATH`) for
+  real-BIOS boundary testing.
 
 ## Commandments not kept yet
 
@@ -35,8 +43,7 @@ and what is still missing here:
 
 | Commandment | Missing |
 |---|---|
-| 1 (The base) | Rewind waits on forge's shared stepped-core rewind; standalone GUI has not yet been driven interactively on a display by a human player. |
-| 6 (Speed) | No automated CI speed-regression threshold yet (baseline measurements are in [Performance](performance.md)). |
+| 8 (A standard build and speed) | No automated CI speed-regression threshold yet (baseline measurements are in [Performance](performance.md)). |
 
 ## Known gaps and guesses
 

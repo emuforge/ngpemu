@@ -23,8 +23,10 @@ together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - **Scope:** SNK Neo Geo Pocket (monochrome, K1GE) and Neo Geo Pocket Color (K2GE) cartridges
   (`.ngp`, `.ngc`, `.npc`, and `.zip`). Serial link cable / Dreamcast link is a planned later
   milestone.
-- `docs/status.md` says what works, `docs/features.md` which features there are, and `ROADMAP.md`
-  what comes next. Keep them true.
+- Keep `docs/` (including `docs/using.md`, `docs/status.md`, `docs/features.md`,
+  `docs/development.md`, `docs/releasing.md`, `docs/releases.md`, `docs/architecture.md`,
+  `docs/savestates.md`, `docs/hw/*.md`, and `ROADMAP.md`) in sync with code changes in the same
+  piece of work. Always update `docs/releases.md` on `main` before cutting a version tag.
 - `ATTRIBUTION.md` credits every public document and test suite this rests on.
 
 ## Code
