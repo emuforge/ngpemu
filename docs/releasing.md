@@ -43,7 +43,7 @@ Published files (with `<prefix>` = `ngpemu-<commit>` on `main` or `ngpemu` on a 
 Every published artifact carries a GitHub build provenance attestation:
 
 ```sh
-gh attestation verify <file> --repo emuforge/ngpemu
+gh attestation verify <file> --repo emuforge/ngpemu --signer-repo emuforge/forge
 ```
 
 `ngpemu --version` prints the version and commit/tag label the binary was built from.
