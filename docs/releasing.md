@@ -91,5 +91,5 @@ On macOS:
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | Calls `emuforge/forge`'s `emulator.yml` (rustfmt, clippy, workspace tests, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
-| `report.yml` | completion of `ci.yml` | Calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord build notification, and trigger an `emuforge.org` refresh |
+| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | Calls `emuforge/forge`'s `emulator.yml` (rustfmt, clippy, workspace tests, `bins`, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
+| `report.yml` | completion of `ci.yml` | Calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord build notification, and dispatch refreshes of `hub`, `wasmemu`, and `emuforge.org` |

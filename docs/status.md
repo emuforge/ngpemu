@@ -26,14 +26,14 @@ on ngpemu belongs in the
   `forge-extra-lcd` options (`LCD Color Correction`, `Dark Filter`, `Frame Blending`), automatic
   `NGPF` Flash save persistence, ten savestate slots, `--control`, and `--core`.
 - **Libretro and `forge-c` (`apps/ngpemu-libretro`):** Dual-export `cdylib` exposing both `retro_*`
-  (`forge-libretro`) and `emuforge_*` (`forge-c` v0.2) over `ngpemu::CORE`, with embedded NGP
+  (`forge-libretro`) and `emuforge_*` (`forge-c`) over `ngpemu::CORE`, with embedded NGP
   controller SVG/layout, icon, and cartridge header identification.
 - **WebAssembly (`apps/ngpemu-wasm`):** Zero-import `wasm32-unknown-unknown` core via `forge-wasm`
-  over `ngpemu::CORE`.
+  over `ngpemu::CORE`, published automatically to `wasmemu.emuforge.org`.
 - **Compatibility lab (`apps/ngpemu-lab`):** `forge-sweep` harness with the retail NGP/NGPC
   catalog (`games.tsv`), supporting `identify`, `steady`, `sweep`, `summary`, and `pack`.
 - **Developer CLI (`apps/ngpemu-dev`):** Headless `run`, `core`, `verify`, `reload`, `shot`, `wav`,
-  `diag`, and `trace` commands, plus optional `--features firmware` (`--firmware PATH`) for
+  `diag`, `state`, and `trace` commands, plus optional `--features firmware` (`--firmware PATH`) for
   real-BIOS boundary testing.
 
 ## Commandments not kept yet

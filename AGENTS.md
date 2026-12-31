@@ -23,10 +23,12 @@ together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - **Scope:** SNK Neo Geo Pocket (monochrome, K1GE) and Neo Geo Pocket Color (K2GE) cartridges
   (`.ngp`, `.ngc`, `.npc`, and `.zip`). Serial link cable / Dreamcast link is a planned later
   milestone.
-- Keep `docs/` (including `docs/using.md`, `docs/status.md`, `docs/features.md`,
-  `docs/development.md`, `docs/releasing.md`, `docs/releases.md`, `docs/architecture.md`,
-  `docs/savestates.md`, `docs/hw/*.md`, and `ROADMAP.md`) in sync with code changes in the same
-  piece of work. Always update `docs/releases.md` on `main` before cutting a version tag.
+- Keep all of `docs/` (`overview.md`, `README.md`, `using.md`, `status.md`, `features.md`,
+  `development.md`, `releasing.md`, `releases.md`, `architecture.md`, `performance.md`,
+  `savestates.md`, `how-it-was-made.md`, and `hw/*.md`) and `ROADMAP.md` in sync with code changes
+  in the same piece of work (no HTML, no em dashes, no per-game compatibility counts, verified with
+  `forge-docs check .`). Always update `docs/releases.md` on `main` before cutting a version tag
+  ([documentation](https://github.com/emuforge/harness/blob/main/guides/documentation.md)).
 - `ATTRIBUTION.md` credits every public document and test suite this rests on.
 
 ## Code
@@ -62,5 +64,6 @@ together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - Commit each milestone as it is built (scaffold/license/logo, CPU/bus, hardware subsystems with
   their `docs/hw/` pages, BIOS replacement/savestates, apps/lab/packages/CI, playtest fixes, and
   each optimization pass) once its tests pass. Never squash these milestones.
-- `tools/check.sh` MUST pass before every push. Say which checks ran and which did not.
+- `tools/check.sh` (format, clippy, tests, bins, licenses, markdown) MUST pass before every push.
+  Say which checks ran and which did not.
 - No AI attribution lines in commits. No comparison with other emulator projects.

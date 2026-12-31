@@ -64,6 +64,12 @@ keyboard layout. Every binding can be customized from the menu's **Controls** pa
 
 ## Settings
 
+Press `F1`, `Escape`, or the gamepad Guide button in standalone mode to open the shared
+`forge-app` mini-frontend pause menu. It supports gamepad, keyboard, mouse, and touch navigation
+across 16 languages (matching the OS locale automatically), with DPI-aware landscape and portrait
+layouts, ten savestate slot cards with thumbnails, and categorized display, audio, core, controls,
+and touch settings.
+
 The menu contains shared `forge-app` settings (Fullscreen, Aspect, Integer scaling, VSync, Show
 FPS, Volume, Rewind) plus the Neo Geo Pocket settings below (defined in `apps/ngpemu/src/lib.rs`).
 All settings default to their first entry so the stock core output is untouched unless opted in.
@@ -99,7 +105,7 @@ paths on macOS/Windows, and app-private storage on Android/iOS.
 - **Savestates:** Ten slots per game (`slot0` to `slot9`) with thumbnails, stored under
   `states/<game id>/`. See [Savestates](savestates.md) for format details.
 
-## Platform notes
+## Platform notes and the emuforge ecosystem
 
 - **Linux (x86-64 and arm64, glibc and musl):** AppImage and `.tar.gz` bundles, plus standalone
   `ngpemu-lab` and libretro/core archives.
@@ -112,8 +118,17 @@ paths on macOS/Windows, and app-private storage on Android/iOS.
   `ngpemu_libretro.dll`) plus a standalone libretro archive.
 - **Android (arm64):** Install the signed `.apk`, or load `ngpemu_libretro_android.so` from the
   Android libretro zip.
-- **WebAssembly (`wasm32`):** Zero-import `ngpemu.wasm` with `emuforge-wasm.mjs` and TypeScript
-  definitions (`ngpemu.json`, `emuforge-wasm.d.ts`), including the `forge-extra-lcd` options.
+- **WebAssembly (`wasm32`) and [wasmemu](https://emuforge.org/web/):** Zero-import `ngpemu.wasm`
+  module paired with `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm`
+  in-game overlay, including the `forge-extra-lcd` options. Published automatically to the
+  `stable` and `nightly` channels at `wasmemu.emuforge.org` for embedding with `<emuforge-player>`
+  or bundling with `wasmemu-pack`.
+- **[emuforge frontend](https://emuforge.org/frontend/):** Multi-system desktop and mobile app
+  that downloads ngpemu's SHA-256-verified `forge-c` core on demand and shares Flash saves and
+  savestates with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** Self-hosted library server that plays your games
+  in any browser via WebAssembly or streams them from the server, pairs with the emuforge app for
+  native playback, and syncs saves and savestates across devices.
 - **Libretro and `forge-c` (`apps/ngpemu-libretro`):** Dual-exports both standard libretro
-  (`retro_*`) and `forge-c` v0.2 (`emuforge_*`) symbols, with embedded NGP controller SVG/layout,
+  (`retro_*`) and `forge-c` (`emuforge_*`) symbols, with embedded NGP controller SVG/layout,
   icon, and cartridge header identification (`title`, `software_id`, `sub_code`).

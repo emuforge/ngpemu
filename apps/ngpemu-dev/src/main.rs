@@ -115,10 +115,14 @@ fn main() -> ExitCode {
         }
     }
 
+    let usage = "usage: ngpemu-dev [--firmware PATH] <run|core|verify|reload|shot|wav|diag|state|trace> <rom> [frames] [out]";
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+        println!("{usage}");
+        return ExitCode::SUCCESS;
+    }
+
     if args.len() < 2 {
-        eprintln!(
-            "usage: ngpemu-dev [--firmware PATH] <run|core|verify|reload|shot|diag|wav> <rom> [frames] [out]"
-        );
+        eprintln!("{usage}");
         return ExitCode::from(2);
     }
 

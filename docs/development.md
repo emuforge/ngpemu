@@ -39,10 +39,10 @@ Run every CI check locally before pushing:
 ./tools/check.sh
 ```
 
-Or run individual checks (`format`, `clippy`, `tests`, `licenses`, `markdown`):
+Or run individual checks (`format`, `clippy`, `tests`, `bins`, `licenses`, `markdown`):
 
 ```sh
-./tools/check.sh format clippy tests markdown
+./tools/check.sh format clippy tests bins markdown
 ```
 
 ## Developer CLI (`ngpemu-dev`)
